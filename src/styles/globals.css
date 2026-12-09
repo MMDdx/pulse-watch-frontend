@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+@theme {
+  /* Dark palette (default) */
+  --color-background: #0b1120;
+  --color-surface: #101a2e;
+  --color-surface-2: #16233c;
+  --color-surface-3: #1d2d4a;
+  --color-border: #223154;
+  --color-border-strong: #2e4370;
+  --color-foreground: #e6edf7;
+  --color-muted-foreground: #8ea0bd;
+  --color-faint-foreground: #5d6f8f;
+  --color-primary: #06b6d4;
+  --color-primary-foreground: #05202b;
+  --color-success: #10b981;
+  --color-destructive: #ef4444;
+  --color-warning: #f59e0b;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
+}
+
+/* Light palette: switch the CSS variables on :root.light */
+:root.light {
+  --color-background: #f4f6fa;
+  --color-surface: #ffffff;
+  --color-surface-2: #eef2f8;
+  --color-surface-3: #e2e8f2;
+  --color-border: #d7dfec;
+  --color-border-strong: #c2cde2;
+  --color-foreground: #16233c;
+  --color-muted-foreground: #526280;
+  --color-faint-foreground: #7a8aa6;
+  --color-primary: #0891b2;
+  --color-primary-foreground: #ffffff;
+  --color-success: #059669;
+  --color-destructive: #dc2626;
+  --color-warning: #d97706;
+}
+
+@layer base {
+  html { color-scheme: dark; }
+  html.light { color-scheme: light; }
+  html.light body { background-color: var(--color-background); }
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+/* ---------- legacy hard-coded values kept in sync with the palette ---------- */
+:root {
+  /* dialog/select/dropdown overlays that used literal colors in dark mode */
+  --overlay-scrim: rgba(0, 0, 0, 0.7);
+  --shadow-panel: 0 10px 30px rgba(2, 8, 23, 0.45);
+}
+:root.light {
+  --overlay-scrim: rgba(15, 23, 42, 0.35);
+  --shadow-panel: 0 10px 30px rgba(51, 65, 85, 0.14);
+}
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--color-border-strong); border-radius: 8px; border: 2px solid var(--color-background); }
+::-webkit-scrollbar-thumb:hover { background: var(--color-faint-foreground); }
