@@ -6,3 +6,5 @@ dist
 tsconfig.tsbuildinfo
 *.log
 .vite
+
+.idea/

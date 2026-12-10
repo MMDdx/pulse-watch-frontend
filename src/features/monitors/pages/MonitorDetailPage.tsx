@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -69,6 +69,10 @@ export default function MonitorDetailPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [manualCheckPending, setManualCheckPending] = useState(false);
 
+  /** Timestamp captured BEFORE the manual-check request is submitted, so a
+   * very fast worker can never slip a result under the comparison clock. */
+  const manualCheckQueuedAtRef = useRef<Date | null>(null);
+
   const monitorQuery = useQuery({
     queryKey: queryKeys.monitor(organizationId, monitorId),
     queryFn: () => getMonitor(organizationId, monitorId),
@@ -119,6 +123,7 @@ export default function MonitorDetailPage() {
     void queryClient.invalidateQueries({ queryKey: ["monitor", organizationId, monitorId] });
     void queryClient.invalidateQueries({ queryKey: ["monitor-checks", organizationId, monitorId] });
     void queryClient.invalidateQueries({ queryKey: ["monitor-stats", organizationId, monitorId] });
+    void queryClient.invalidateQueries({ queryKey: ["monitor-timeseries", organizationId, monitorId] });
     void queryClient.invalidateQueries({ queryKey: queryKeys.monitors(organizationId) });
     void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(organizationId) });
   };
@@ -148,12 +153,16 @@ export default function MonitorDetailPage() {
     void queryClient.invalidateQueries({ queryKey: ["monitor-checks", organizationId, monitorId] });
     void queryClient.invalidateQueries({ queryKey: ["monitor-stats", organizationId, monitorId] });
     void queryClient.invalidateQueries({ queryKey: ["monitor-timeseries", organizationId, monitorId] });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.monitors(organizationId) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(organizationId) });
   };
 
   /**
-   * After queuing a manual check, poll the history every few seconds until a
-   * check NEWER than the queue timestamp arrives, then stop. Gives up after
-   * MANUAL_CHECK_POLL_TIMEOUT_MS — the auto-refresh will pick it up later.
+   * Poll the history every few seconds until a check NEWER than the queue
+   * timestamp arrives, then stop. Gives up after the timeout — the periodic
+   * auto-refresh picks the result up later. The comparison timestamp was
+   * captured BEFORE the request was submitted, so even a worker that
+   * completes within milliseconds is still counted.
    */
   const pollForQueuedCheck = (queuedAt: Date) => {
     const startedAt = Date.now();
@@ -169,7 +178,9 @@ export default function MonitorDetailPage() {
       try {
         const page = await getChecks(organizationId, monitorId, { page: 1, limit: 1 });
         const newest = page.data[0];
-        hasNewerCheck = newest ? new Date(newest.checkedAt) > queuedAt : false;
+        // >= covers a fast worker that recorded the check in the same
+        // second the request was submitted.
+        hasNewerCheck = newest ? new Date(newest.checkedAt) >= queuedAt : false;
       } catch {
         // transient error: try again on the next tick
       }
@@ -187,10 +198,15 @@ export default function MonitorDetailPage() {
 
   const manualCheckMutation = useMutation({
     mutationFn: () => runManualCheck(organizationId, monitorId),
-    onMutate: () => setManualCheckPending(true),
+    onMutate: () => {
+      // Capture the reference time before the request goes out — the worker
+      // may complete before the HTTP response returns.
+      manualCheckQueuedAtRef.current = new Date();
+      setManualCheckPending(true);
+    },
     onSuccess: (response) => {
       toast.success(response.message ?? "Manual check queued");
-      pollForQueuedCheck(new Date());
+      pollForQueuedCheck(manualCheckQueuedAtRef.current ?? new Date());
     },
     onError: (error) => {
       const status = (error as { response?: { status?: number } })?.response?.status;
@@ -384,7 +400,7 @@ export default function MonitorDetailPage() {
                 label={
                   timeseriesQuery.isSuccess
                     ? `Average response time (${statsPeriod})`
-                    : "Latest 20 checks"
+                    : "Latest 20 checks — even spacing"
                 }
               />
             </>

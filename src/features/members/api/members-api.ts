@@ -25,7 +25,7 @@ export async function removeMember(
 /**
  * Real member list from GET /organization/:id/members (backend commit
  * "preparing the app for a front end"). On deployments that predate the
- * endpoint it answers 404 — callers fall back to the local roster.
+ * endpoint it answers 404 — callers surface a backend-compatibility error.
  */
 export async function listMembers(
   organizationId: string,

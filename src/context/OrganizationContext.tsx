@@ -43,13 +43,12 @@ export function OrganizationProvider({ children }: { children: ReactNode }) {
   );
 
   // Always resolve the authoritative role when entering/switching an org.
-  // Old deployments (pre currentUserRole) fall back to the optimistic OWNER
-  // hint inside getMyRole; request failures resolve to no role, so
-  // privileged actions stay hidden instead of flashing owner controls.
+  // A missing currentUserRole (older backend) or a failed request resolves
+  // to null — privileged actions stay hidden, never an optimistic OWNER.
   useEffect(() => {
     let cancelled = false;
     if (organizationId) {
-      getMyRole(organizationId, "OWNER")
+      getMyRole(organizationId)
         .then((resolved) => {
           if (cancelled) return;
           setRole(resolved);

@@ -31,19 +31,19 @@ Data refreshes on its own — users never need to hit Refresh:
 
 - **Monitor detail**: monitors/checks/stats/timeseries poll slightly slower than the monitor's own interval (`intervalSeconds + 5s`, clamped to 10–60s). Paused monitors stop polling.
 - **Monitors list / dashboard**: poll relative to the fastest ACTIVE monitor's interval (same clamp).
-- **Manual check**: after the 202 queue response, the history is polled every 3s until a check *newer than the queue timestamp* lands (max 60s), then a "New check result arrived" toast fires.
+- **Manual check**: the queue timestamp is captured *before* the request is submitted; the history is then polled every 3s until a check newer than that timestamp lands (max 60s), so even a very fast worker is counted.
 
 ## Response-time chart
 
-The chart uses `GET /organizations/:orgId/monitors/:id/timeseries?period=1h|24h|7d` — one point per time bucket within the selected period (1h → 1m buckets, 24h → 15m, 7d → 2h), so the chart always matches the stats selector. Backends predating the endpoint (404) fall back to the latest checks, labeled **"Latest 20 checks"** — it never implies a period it doesn't cover.
+The chart uses `GET /organizations/:orgId/monitors/:id/timeseries?period=1h|24h|7d` — one point per time bucket within the selected period (1h → 1m buckets, 24h → 15m, 7d → 2h), so the chart always matches the stats selector. Backends predating the endpoint (404) fall back to the latest checks with an **evenly spaced x-axis (band scale)** — important when the backend idles between bursts (Render free tier sleeps → hours-long gaps, then several checks seconds apart): a time scale would squeeze those fresh checks into a single pixel, while band spacing shows every check as its own visible point.
 
 ## Roles
 
-The role is always re-resolved from the backend (`GET /organization/:id` → `currentUserRole`) when entering or switching an organization — no cached localStorage role. Privileged controls stay hidden until the role resolves; failures resolve to no role (controls hidden), and a 403 demotes the view immediately.
+The role is always re-resolved from the backend (`GET /organization/:id` → `currentUserRole`) when entering or switching an organization — no cached localStorage role. A missing field or a failed request resolves to **no role**: administrative controls stay hidden (never an optimistic OWNER). Privileged controls are hidden until the role resolves, and a 403 demotes the view immediately.
 
 ## Vercel SPA routing
 
-`vercel.json` rewrites all paths to `index.html`, so deep links like `/app/:orgId/monitors/:monitorId` survive refresh and direct navigation.
+`vercel.json` rewrites all paths to `index.html`, so deep links like `/app/:orgId/monitors/:monitorId` survive refresh and direct navigation. The backend's CORS allowlist is driven by `FRONTEND_ORIGIN` (comma-separated); set your Vercel URL(s) there on deploy.
 
 ## Themes
 
@@ -101,4 +101,4 @@ The backend has no "my membership" endpoint, so the UI keeps a per-organization 
 1. **Redeploy** the backend: the live deployment still predates the CORS commit and the members/role endpoints below.
 2. ~~`GET /organization/:id/members`~~ — added by you; the frontend now renders the real member list with emails, falling back to a local roster on old deployments (404).
 3. ~~"my role" in org detail~~ — added as `currentUserRole`; the frontend uses it on first visit per organization. A 403 still demotes the stored hint.
-4. Members are added by **user UUID**, not email — an email lookup endpoint or email invitations would improve the add-member form. The members page no longer falls back to a local roster: a 404 on the list endpoint shows a backend-compatibility error instead.
+4. Members are added by **user UUID**, not email — an email lookup endpoint would improve the add-member form.

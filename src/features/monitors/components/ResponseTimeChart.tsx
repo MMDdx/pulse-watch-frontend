@@ -30,8 +30,13 @@ export interface ResponseTimeChartProps {
 /**
  * Response-time chart. With `timeseries` (GET .../timeseries) each point is a
  * time bucket within the selected period, so the chart matches the stats
- * selector. Without it (older backends), it renders the most recent checks
- * and the caller must label it honestly as "latest N checks".
+ * selector.
+ *
+ * In the latest-checks fallback the x-axis is a band (index) scale, NOT a
+ * time scale: checks from a backend that idles between bursts (Render free
+ * tier sleeps → hours-long gaps, then several checks seconds apart) would
+ * otherwise collapse into a single pixel and new checks would be invisible.
+ * Even index spacing always shows every check as its own point.
  */
 export function ResponseTimeChart({ timeseries, bucketSeconds, checks, label }: ResponseTimeChartProps) {
   const { theme } = useTheme();
@@ -41,20 +46,20 @@ export function ResponseTimeChart({ timeseries, bucketSeconds, checks, label }: 
   const tooltipBg = cssVar("--color-surface-2");
   const tooltipBorder = cssVar("--color-border-strong");
 
-  const data = timeseries
-    ? timeseries.map((point) => ({
+  const usingTimeseries = !!timeseries;
+
+  const data = usingTimeseries
+    ? timeseries!.map((point) => ({
         time: new Date(point.bucket).getTime(),
+        label: point.bucket,
         responseTime: point.averageResponseTime,
-        failed: point.failed,
-        checks: point.checks,
       }))
     : [...(checks ?? [])]
         .reverse()
         .map((check) => ({
           time: new Date(check.checkedAt).getTime(),
+          label: new Date(check.checkedAt).toISOString(),
           responseTime: check.responseTime ?? null,
-          failed: check.status === "FAILURE" || check.status === "TIMEOUT" ? 1 : 0,
-          checks: 1,
         }));
 
   if (data.length === 0) {
@@ -79,8 +84,8 @@ export function ResponseTimeChart({ timeseries, bucketSeconds, checks, label }: 
           {label}
         </p>
         <p className="text-[10px] text-faint-foreground">
-          {timeseries
-            ? `${timeseries.length} point${timeseries.length === 1 ? "" : "s"} · ${
+          {usingTimeseries
+            ? `${timeseries!.length} point${timeseries!.length === 1 ? "" : "s"} · ${
                 bucketSeconds
                   ? bucketSeconds >= 3600
                     ? `${Math.round(bucketSeconds / 3600)}h buckets`
@@ -89,7 +94,7 @@ export function ResponseTimeChart({ timeseries, bucketSeconds, checks, label }: 
                       : `${bucketSeconds}s buckets`
                   : ""
               }`
-            : "most recent checks"}
+            : "even spacing — one point per check"}
         </p>
       </div>
       <div className="h-56 w-full px-2 pb-3 sm:px-4">
@@ -103,12 +108,20 @@ export function ResponseTimeChart({ timeseries, bucketSeconds, checks, label }: 
             </defs>
             <CartesianGrid stroke={gridColor} strokeDasharray="3 3" vertical={false} />
             <XAxis
-              dataKey="time"
-              type="number"
-              scale="time"
-              domain={["dataMin", "dataMax"]}
-              tickFormatter={(value: number) =>
-                timeseries ? formatBucket(value) : format(value, "HH:mm:ss")
+              dataKey="label"
+              // Band scale: consecutive checks are consecutive slots, so a
+              // 10-hour gap can never squeeze hours-old and fresh checks
+              // into the same pixel. Time series keep the true time axis.
+              scale={usingTimeseries ? "time" : "band"}
+              type={usingTimeseries ? "number" : "category"}
+              domain={usingTimeseries ? ["dataMin", "dataMax"] : undefined}
+              // Band mode shows every check's label — the whole point of
+              // even spacing is that each new check is individually visible.
+              interval={usingTimeseries ? undefined : 0}
+              tickFormatter={(value: string) =>
+                usingTimeseries
+                  ? formatBucket(new Date(value).getTime())
+                  : format(new Date(value), "HH:mm:ss")
               }
               tick={{ fill: labelColor, fontSize: 10 }}
               stroke={gridColor}
@@ -130,7 +143,7 @@ export function ResponseTimeChart({ timeseries, bucketSeconds, checks, label }: 
                 borderRadius: 8,
                 fontSize: 12,
               }}
-              labelFormatter={(value) => format(Number(value), "d MMM, HH:mm:ss")}
+              labelFormatter={(value) => format(new Date(String(value)), "d MMM, HH:mm:ss")}
               formatter={(value) => [
                 value == null ? "—" : `${Math.round(Number(value))} ms`,
                 "Response time",

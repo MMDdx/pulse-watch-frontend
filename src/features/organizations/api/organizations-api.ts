@@ -19,19 +19,18 @@ export async function getOrganization(id: string): Promise<Organization> {
 }
 
 /**
- * Resolves the current user's role in an organization. Uses
- * GET /organization/:id → currentUserRole when the backend provides it
- * (commit "preparing the app for a front end"); falls back to the optimistic
- * OWNER hint on older deployments where the field is absent.
+ * Resolves the current user's role in an organization from
+ * GET /organization/:id → currentUserRole. The role is authoritative:
+ * when the request fails or the field is missing it resolves to null and
+ * administrative controls stay hidden — never an optimistic OWNER.
  */
 export async function getMyRole(
   organizationId: string,
-  fallback: "OWNER" | "MEMBER",
-): Promise<"OWNER" | "ADMIN" | "MEMBER"> {
+): Promise<"OWNER" | "ADMIN" | "MEMBER" | null> {
   try {
     const org = await getOrganization(organizationId);
-    return org.currentUserRole ?? fallback;
+    return org.currentUserRole ?? null;
   } catch {
-    return fallback;
+    return null;
   }
 }
