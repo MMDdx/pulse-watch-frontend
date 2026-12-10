@@ -4,7 +4,7 @@ import { server } from "@/test/mocks/server";
 import { API_BASE } from "@/test/mocks/handlers";
 import { renderAtRoute, authenticate, clearAuthentication } from "@/test/test-utils";
 import MembersPage from "@/features/members/pages/MembersPage";
-import { organizationId } from "@/test/mocks/handlers";
+import { organizationId, setMockOrganizationRole } from "@/test/mocks/handlers";
 
 function setup() {
   return renderAtRoute(
@@ -32,7 +32,7 @@ describe("MembersPage", () => {
   beforeEach(() => {
     clearAuthentication();
     authenticate();
-    localStorage.setItem("pulsewatch.roles", JSON.stringify({ [organizationId]: "OWNER" }));
+    setMockOrganizationRole(organizationId, "OWNER");
   });
 
   it("renders the real member list with emails from the new endpoint", async () => {
@@ -43,14 +43,16 @@ describe("MembersPage", () => {
     expect(screen.getByText(/you · current session/i)).toBeInTheDocument();
   });
 
-  it("falls back to the local roster when the endpoint is missing (404)", async () => {
+  it("shows a backend-compatibility error when the members endpoint is missing (404)", async () => {
     server.use(
       http.get(`${API_BASE}/organization/:id/members`, () =>
         HttpResponse.json({ message: "Cannot GET ...", statusCode: 404 }, { status: 404 }),
       ),
     );
     setup();
-    expect(await screen.findByRole("heading", { level: 3, name: /no members/i })).toBeInTheDocument();
+    expect(await screen.findByText(/backend update required/i)).toBeInTheDocument();
+    expect(screen.getByText(/redeploy the latest backend/i)).toBeInTheDocument();
+    expect(screen.queryByText("Add member")).not.toBeInTheDocument();
   });
 
   it("shows the add-member form for admins and hides it for members", async () => {
@@ -61,7 +63,7 @@ describe("MembersPage", () => {
 
     clearAuthentication();
     authenticate();
-    localStorage.setItem("pulsewatch.roles", JSON.stringify({ "member-org": "MEMBER" }));
+    setMockOrganizationRole("member-org", "MEMBER");
     renderAtRoute(
       [{ path: "/app/:organizationId/members", element: <MembersPage /> }],
       "/app/member-org/members",

@@ -2,7 +2,7 @@ import userEvent from "@testing-library/user-event";
 import { screen } from "@testing-library/react";
 import { renderAtRoute, authenticate, clearAuthentication } from "@/test/test-utils";
 import MonitorsPage from "@/features/monitors/pages/MonitorsPage";
-import { organizationId } from "@/test/mocks/handlers";
+import { organizationId, setMockOrganizationRole } from "@/test/mocks/handlers";
 
 function setup() {
   return renderAtRoute(
@@ -15,7 +15,7 @@ describe("MonitorsPage (admin hint)", () => {
   beforeEach(() => {
     clearAuthentication();
     authenticate();
-    localStorage.setItem("pulsewatch.roles", JSON.stringify({ [organizationId]: "OWNER" }));
+    setMockOrganizationRole(organizationId, "OWNER");
   });
 
   it("renders monitor rows with status and actions", async () => {
@@ -38,7 +38,7 @@ describe("MonitorsPage (admin hint)", () => {
   });
 
   it("hides management actions for MEMBER role hint", async () => {
-    localStorage.setItem("pulsewatch.roles", JSON.stringify({ [organizationId]: "MEMBER" }));
+    setMockOrganizationRole(organizationId, "MEMBER");
     setup();
     await screen.findByText("Primary API");
     expect(screen.queryByRole("button", { name: /^pause/i })).not.toBeInTheDocument();

@@ -30,6 +30,8 @@ export const queryKeys = {
     ["monitor-checks", orgId, monitorId, page, limit] as const,
   monitorStats: (orgId: string, monitorId: string, period: string) =>
     ["monitor-stats", orgId, monitorId, period] as const,
+  monitorTimeseries: (orgId: string, monitorId: string, period: string) =>
+    ["monitor-timeseries", orgId, monitorId, period] as const,
   incidents: (orgId: string) => ["incidents", orgId] as const,
   incident: (orgId: string, incidentId: string) => ["incident", orgId, incidentId] as const,
   members: (orgId: string) => ["members", orgId] as const,

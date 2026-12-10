@@ -3,34 +3,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { getMyRole } from "@/features/organizations/api/organizations-api";
 import type { OrganizationRole } from "@/types/api";
 
-const ROLE_STORAGE_PREFIX = "pulsewatch.roles";
-
-function loadRoleHint(orgId: string): OrganizationRole {
-  try {
-    const all = JSON.parse(
-      localStorage.getItem(ROLE_STORAGE_PREFIX) ?? "{}",
-    ) as Record<string, OrganizationRole>;
-    return all[orgId] ?? "OWNER";
-  } catch {
-    return "OWNER";
-  }
-}
-
-export function saveRoleHint(orgId: string, role: OrganizationRole): void {
-  try {
-    const all = JSON.parse(localStorage.getItem(ROLE_STORAGE_PREFIX) ?? "{}") as Record<string, string>;
-    all[orgId] = role;
-    localStorage.setItem(ROLE_STORAGE_PREFIX, JSON.stringify(all));
-  } catch {
-    /* ignore storage failures */
-  }
-}
-
 interface OrganizationContextState {
   organizationId: string | null;
-  /** Best-known role: fetched from the backend when it exposes currentUserRole,
-   * optimistically OWNER until then, demoted to MEMBER on a 403. */
+  /** Authoritative role from the backend (GET /organization/:id →
+   * currentUserRole). null while loading or when it could not be resolved. */
   role: OrganizationRole | null;
+  /** True once the backend responded (even if the role is unknown). */
+  roleResolved: boolean;
   isAdmin: boolean;
   selectOrganization: (orgId: string | null) => void;
   demoteRole: () => void;
@@ -41,6 +20,7 @@ const OrganizationContext = createContext<OrganizationContextState | null>(null)
 export function OrganizationProvider({ children }: { children: ReactNode }) {
   const [organizationId, setOrganizationId] = useState<string | null>(null);
   const [role, setRole] = useState<OrganizationRole | null>(null);
+  const [roleResolved, setRoleResolved] = useState(false);
   const queryClient = useQueryClient();
 
   const selectOrganization = useCallback(
@@ -54,54 +34,52 @@ export function OrganizationProvider({ children }: { children: ReactNode }) {
         },
       });
       setOrganizationId(orgId);
-      setRole(orgId ? loadRoleHint(orgId) : null);
+      // The role is NOT carried over: it is re-resolved from the backend on
+      // every switch (an owner may have changed it since the last visit).
+      setRole(null);
+      setRoleResolved(false);
     },
     [queryClient],
   );
 
-  // Fetch the authoritative role from the backend when the current user has
-  // no persisted hint for this organization (first visit). Once a hint
-  // exists it came from a real server response (or a 403 demotion), so it is
-  // trusted; a 403 on a management action will still demote it at any time.
+  // Always resolve the authoritative role when entering/switching an org.
+  // Old deployments (pre currentUserRole) fall back to the optimistic OWNER
+  // hint inside getMyRole; request failures resolve to no role, so
+  // privileged actions stay hidden instead of flashing owner controls.
   useEffect(() => {
     let cancelled = false;
     if (organizationId) {
-      const stored = (() => {
-        try {
-          const all = JSON.parse(localStorage.getItem(ROLE_STORAGE_PREFIX) ?? "{}");
-          return organizationId in (all ?? {});
-        } catch {
-          return false;
-        }
-      })();
-      if (!stored) {
-        getMyRole(organizationId, "OWNER")
-          .then((resolved) => {
-            if (!cancelled) {
-              setRole(resolved);
-              saveRoleHint(organizationId, resolved);
-            }
-          })
-          .catch(() => {
-            /* keep optimistic hint */
-          });
-      }
+      getMyRole(organizationId, "OWNER")
+        .then((resolved) => {
+          if (cancelled) return;
+          setRole(resolved);
+          setRoleResolved(true);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setRole(null);
+          setRoleResolved(true);
+        });
     }
     return () => {
       cancelled = true;
     };
   }, [organizationId]);
 
-  const demoteRole = useCallback(() => {
-    if (organizationId) {
-      saveRoleHint(organizationId, "MEMBER");
-      setRole("MEMBER");
-    }
-  }, [organizationId]);
+  /** 403 from a management action: the server just said we are not
+   * privileged — demote the view immediately. */
+  const demoteRole = useCallback(() => setRole("MEMBER"), []);
 
   const value = useMemo(
-    () => ({ organizationId, role, isAdmin: role === "OWNER" || role === "ADMIN", selectOrganization, demoteRole }),
-    [organizationId, role, selectOrganization, demoteRole],
+    () => ({
+      organizationId,
+      role,
+      roleResolved,
+      isAdmin: roleResolved && (role === "OWNER" || role === "ADMIN"),
+      selectOrganization,
+      demoteRole,
+    }),
+    [organizationId, role, roleResolved, selectOrganization, demoteRole],
   );
 
   return <OrganizationContext.Provider value={value}>{children}</OrganizationContext.Provider>;

@@ -53,6 +53,18 @@ export default function MonitorsPage() {
     queryKey: queryKeys.monitors(organizationId),
     queryFn: () => getMonitors(organizationId),
     enabled: organizationId !== "",
+    // Refresh slightly slower than the fastest active monitor's interval so
+    // status/latest-check columns update without manual refresh. Paused-only
+    // lists produce no new data and skip polling.
+    refetchInterval: (query) => {
+      const list = query.state.data as Monitor[] | undefined;
+      const activeIntervals = (list ?? [])
+        .filter((monitor) => monitor.status === "ACTIVE")
+        .map((monitor) => monitor.intervalSeconds);
+      if (activeIntervals.length === 0) return false;
+      const fastest = Math.min(...activeIntervals);
+      return Math.min(60_000, Math.max(10_000, (fastest + 5) * 1000));
+    },
   });
 
   const invalidateMonitors = () => {

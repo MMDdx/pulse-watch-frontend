@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -8,15 +8,7 @@ import { z } from "zod";
 import { formatDistanceToNowStrict } from "date-fns";
 import { Info, Plus, Trash2, UserRound } from "lucide-react";
 import { useOrganization } from "@/context/OrganizationContext";
-import {
-  addMember,
-  removeMember,
-  listMembers,
-  isNotFound,
-  loadRoster,
-  saveToRoster,
-  removeFromRoster,
-} from "../api/members-api";
+import { addMember, removeMember, listMembers, isNotFound } from "../api/members-api";
 import { queryKeys } from "@/lib/query-client";
 import { apiErrorMessage, getStoredToken } from "@/lib/api-client";
 import type { OrganizationMemberEntry } from "@/types/api";
@@ -58,14 +50,15 @@ function decodeSubFromToken(): string | null {
 
 export default function MembersPage() {
   const { organizationId = "" } = useParams<{ organizationId: string }>();
-  const { isAdmin, role: myRole, demoteRole } = useOrganization();
+  const { isAdmin, roleResolved, role: myRole, demoteRole } = useOrganization();
   const queryClient = useQueryClient();
   const [memberToRemove, setMemberToRemove] = useState<string | null>(null);
 
   const myUserId = decodeSubFromToken();
 
-  // Real member list from the backend; falls back to a local roster when the
-  // endpoint is missing (old deployments answer 404).
+  // Authoritative member list from the backend. A 404 means this deployment
+  // predates GET /organization/:id/members — surfaced as a backend
+  // compatibility error, not silently replaced by local data.
   const membersQuery = useQuery({
     queryKey: queryKeys.members(organizationId),
     queryFn: () => listMembers(organizationId),
@@ -73,20 +66,7 @@ export default function MembersPage() {
     retry: (failureCount, error) => !isNotFound(error) && failureCount < 2,
   });
 
-  // Local roster fallback — read live so it stays in sync after mutations.
-  const rosterFallback = useMemo<OrganizationMemberEntry[]>(() => {
-    if (!organizationId) return [];
-    const roster = loadRoster(organizationId);
-    return Object.values(roster).map((entry) => ({
-      userId: entry.memberId,
-      email: "—", // unknown without the list endpoint
-      role: entry.role,
-      joinedAt: entry.createdAt,
-    }));
-  }, [organizationId, membersQuery.isError]);
-
-  const usingFallback = membersQuery.isError && isNotFound(membersQuery.error);
-  const members: OrganizationMemberEntry[] = membersQuery.data ?? rosterFallback;
+  const members: OrganizationMemberEntry[] = membersQuery.data ?? [];
 
   const invalidateMembers = () =>
     void queryClient.invalidateQueries({ queryKey: queryKeys.members(organizationId) });
@@ -106,12 +86,7 @@ export default function MembersPage() {
 
   const addMutation = useMutation({
     mutationFn: (values: AddMemberFormData) => addMember(organizationId, values),
-    onSuccess: (_data, variables) => {
-      saveToRoster(organizationId, {
-        memberId: variables.memberId,
-        role: variables.role,
-        createdAt: new Date().toISOString(),
-      });
+    onSuccess: () => {
       toast.success("Member added to the organization");
       reset({ memberId: "", role: "MEMBER" });
       invalidateMembers();
@@ -138,7 +113,6 @@ export default function MembersPage() {
     if (!memberToRemove) return;
     removeMutation.mutate(memberToRemove, {
       onSuccess: () => {
-        removeFromRoster(organizationId, memberToRemove);
         toast.success("Member removed from the organization");
         setMemberToRemove(null);
         invalidateMembers();
@@ -146,8 +120,8 @@ export default function MembersPage() {
     });
   };
 
-  const canManage = isAdmin; // OWNER/ADMIN
-  const canAddMembers = myRole === "OWNER" || (myRole === "ADMIN" && selectedRole === "MEMBER");
+  const canAddMembers =
+    myRole === "OWNER" || (myRole === "ADMIN" && selectedRole === "MEMBER");
 
   return (
     <div>
@@ -156,7 +130,33 @@ export default function MembersPage() {
         description="People with access to this organization and their roles."
       />
 
-      {canManage && (
+      {membersQuery.isError && isNotFound(membersQuery.error) && (
+        <Card className="mb-6 border-warning/40">
+          <CardContent className="flex items-start gap-3 p-5">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+            <div className="space-y-1">
+              <p className="text-sm font-semibold">Backend update required</p>
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                This deployment does not expose the member list ({" "}
+                <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-xs">
+                  GET /organization/:id/members
+                </code>{" "}
+                answers 404). Redeploy the latest backend, then reload this page.
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {membersQuery.isError && !isNotFound(membersQuery.error) && (
+        <Card className="mb-6">
+          <CardContent className="p-5">
+            <ErrorState error={membersQuery.error} onRetry={invalidateMembers} />
+          </CardContent>
+        </Card>
+      )}
+
+      {membersQuery.isSuccess && isAdmin && (
         <Card className="mb-6">
           <CardContent className="p-5">
             <div className="mb-3 flex items-center gap-2">
@@ -219,24 +219,7 @@ export default function MembersPage() {
             </div>
           )}
 
-          {membersQuery.isError && !usingFallback && (
-            <div className="p-5">
-              <ErrorState error={membersQuery.error} onRetry={invalidateMembers} />
-            </div>
-          )}
-
-          {!membersQuery.isLoading && usingFallback && members.length === 0 && (
-            <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
-              <UserRound className="h-8 w-8 text-faint-foreground" />
-              <h3 className="text-sm font-semibold">No members</h3>
-              <p className="max-w-sm text-sm text-muted-foreground">
-                This deployment does not expose the member list yet, and no members have been
-                added from this browser.
-              </p>
-            </div>
-          )}
-
-          {!membersQuery.isLoading && membersQuery.isSuccess && members.length === 0 && (
+          {membersQuery.isSuccess && members.length === 0 && (
             <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
               <UserRound className="h-8 w-8 text-faint-foreground" />
               <h3 className="text-sm font-semibold">No members</h3>
@@ -254,17 +237,15 @@ export default function MembersPage() {
                     <UserRound className="h-4 w-4" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    {member.email !== "—" ? (
-                      <p className="truncate text-sm font-medium">{member.email}</p>
-                    ) : (
-                      <p className="truncate font-mono text-xs">{member.userId}</p>
-                    )}
+                    <p className="truncate text-sm font-medium">{member.email}</p>
                     <p className="text-[11px] text-faint-foreground">
-                      {member.userId === myUserId ? "You · current session" : `member since ${formatDistanceToNowStrict(new Date(member.joinedAt), { addSuffix: true })}`}
+                      {member.userId === myUserId
+                        ? "You · current session"
+                        : `member since ${formatDistanceToNowStrict(new Date(member.joinedAt), { addSuffix: true })}`}
                     </p>
                   </div>
                   <RoleBadge role={member.role} />
-                  {canManage && member.userId !== myUserId && (
+                  {isAdmin && member.userId !== myUserId && (
                     <Button
                       variant="ghost"
                       size="icon"
@@ -279,13 +260,6 @@ export default function MembersPage() {
               ))}
             </div>
           )}
-
-          {usingFallback && members.length > 0 && (
-            <div className="flex items-center gap-2 border-t border-border px-5 py-3 text-[11px] text-faint-foreground">
-              <Info className="h-3 w-3" />
-              Local roster view — this deployment does not expose GET /organization/:id/members yet.
-            </div>
-          )}
         </CardContent>
       </Card>
 
@@ -294,9 +268,11 @@ export default function MembersPage() {
         <p className="text-xs leading-relaxed text-muted-foreground">
           Role notes: ADMINs can only add or remove MEMBERs; the last OWNER cannot be removed;
           MEMBERs have read-only access (no monitor or member management).{" "}
-          {myRole
-            ? `Your role in this organization is ${myRole}${isAdmin ? " — management actions are shown" : " — read-only access"}.`
-            : ""}
+          {roleResolved
+            ? myRole
+              ? `Your role in this organization is ${myRole}${isAdmin ? " — management actions are shown" : " — read-only access"}.`
+              : "Your role could not be confirmed, so management actions are hidden."
+            : "Confirming your role in this organization…"}
         </p>
       </div>
 

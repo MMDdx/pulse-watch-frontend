@@ -109,6 +109,20 @@ export interface OrganizationMembersResponse {
   members: OrganizationMemberEntry[];
 }
 
+/** One bucket of GET /organizations/:orgId/monitors/:id/timeseries. */
+export interface TimeseriesPoint {
+  bucket: string;
+  averageResponseTime: number | null;
+  checks: number;
+  failed: number;
+}
+
+export interface TimeseriesResponse {
+  period: StatsPeriod;
+  bucketSeconds: number;
+  points: TimeseriesPoint[];
+}
+
 /** Dashboard response from GET /organizations/:orgId/dashboard. */
 export interface DashboardResponse {
   summary: {

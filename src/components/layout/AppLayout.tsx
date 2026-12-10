@@ -26,7 +26,7 @@ export function AppLayout() {
 
   return (
     <div className="flex min-h-screen bg-background">
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-60 border-r border-border bg-[#081020] md:block">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-60 border-r border-border bg-sidebar md:block">
         {organizationId && <Sidebar organizationId={organizationId} />}
       </aside>
       <div className="flex min-w-0 flex-1 flex-col md:ml-60">

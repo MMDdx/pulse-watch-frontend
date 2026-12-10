@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { Activity, ArrowRight, Gauge, LineChart, Zap } from "lucide-react";
+import { Activity, ArrowRight, Gauge, GitBranch, LineChart, Zap } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
@@ -117,15 +117,44 @@ export default function HomePage() {
             notifications, and this React frontend. It monitors any public HTTP endpoint and
             answers one question continuously: is my API still beating?
           </p>
-          <p className="mt-5 text-sm font-semibold">
-            Created by{" "}
-            <span className="text-primary">Mohammad Kabiri</span>
-          </p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+            <p className="text-sm font-semibold">
+              Created by{" "}
+              <span className="text-primary">Mohammad Kabiri</span>
+            </p>
+            <a
+              href="https://github.com/MMDdx"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+              aria-label="Mohammad Kabiri on GitHub"
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              MMDdx
+            </a>
+          </div>
         </section>
       </main>
 
       <footer className="border-t border-border px-6 py-5 text-center text-xs text-muted-foreground">
-        Pulsewatch — created by Mohammad Kabiri
+        Pulsewatch — created by{" "}
+        <a
+          href="https://github.com/MMDdx"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-foreground underline decoration-border underline-offset-2 transition-colors hover:text-primary"
+        >
+          Mohammad Kabiri
+        </a>{" "}
+        ·{" "}
+        <a
+          href="https://github.com/MMDdx/api-monitoring"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-foreground underline decoration-border underline-offset-2 transition-colors hover:text-primary"
+        >
+          github.com/MMDdx/api-monitoring
+        </a>
       </footer>
     </div>
   );

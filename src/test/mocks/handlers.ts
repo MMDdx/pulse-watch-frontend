@@ -19,6 +19,14 @@ function requireAuth(request: Request) {
 }
 
 export const organizationId = "org-1";
+
+/** Per-org mocked roles for GET /organization/:id → currentUserRole.
+ * Tests override via setMockOrganizationRole(). */
+const mockOrganizationRoles = new Map<string, string>([["org-1", "OWNER"]]);
+
+export function setMockOrganizationRole(orgId: string, role: string): void {
+  mockOrganizationRoles.set(orgId, role);
+}
 export const monitorId = "mon-1";
 export const incidentId = "inc-1";
 
@@ -121,7 +129,7 @@ export const handlers = [
       slug: "acme-corp",
       createdAt: "2026-01-01T00:00:00Z",
       updatedAt: "2026-01-01T00:00:00Z",
-      currentUserRole: "OWNER",
+      currentUserRole: mockOrganizationRoles.get(params.id as string) ?? "OWNER",
     });
   }),
 
@@ -291,6 +299,22 @@ export const handlers = [
       failedChecks: 5,
       uptimePercentage: 95,
       averageResponseTime: 130.5,
+    });
+  }),
+
+  http.get(`${API_BASE}/organizations/:organizationId/monitors/:monitorId/timeseries`, ({ request }) => {
+    const denied = requireAuth(request);
+    if (denied) return denied;
+    // Two 15-minute buckets with a short gap, exercising the chart renderer.
+    const now = Math.floor(Date.now() / 900000) * 900000;
+    return HttpResponse.json({
+      period: "24h",
+      bucketSeconds: 900,
+      points: [
+        { bucket: new Date(now - 3600000).toISOString(), averageResponseTime: 110, checks: 4, failed: 0 },
+        { bucket: new Date(now - 1800000).toISOString(), averageResponseTime: 140, checks: 4, failed: 1 },
+        { bucket: new Date(now).toISOString(), averageResponseTime: 125, checks: 2, failed: 0 },
+      ],
     });
   }),
 

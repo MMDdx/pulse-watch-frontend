@@ -25,6 +25,26 @@ bun run dev            # http://localhost:5173
 
 The frontend calls `VITE_API_BASE_URL` directly, so the backend must allow the frontend origin. The backend (as of the commit "preparing the app for a front end") reads allowed origins from `FRONTEND_ORIGIN` (comma-separated) and always allows `http://localhost:5173` outside production. Set `FRONTEND_ORIGIN` on the backend to your deployed frontend URL in production. **If the deployment predates that commit, the API sends no CORS headers and browsers will block requests — redeploy the latest main.**
 
+## Auto-refresh
+
+Data refreshes on its own — users never need to hit Refresh:
+
+- **Monitor detail**: monitors/checks/stats/timeseries poll slightly slower than the monitor's own interval (`intervalSeconds + 5s`, clamped to 10–60s). Paused monitors stop polling.
+- **Monitors list / dashboard**: poll relative to the fastest ACTIVE monitor's interval (same clamp).
+- **Manual check**: after the 202 queue response, the history is polled every 3s until a check *newer than the queue timestamp* lands (max 60s), then a "New check result arrived" toast fires.
+
+## Response-time chart
+
+The chart uses `GET /organizations/:orgId/monitors/:id/timeseries?period=1h|24h|7d` — one point per time bucket within the selected period (1h → 1m buckets, 24h → 15m, 7d → 2h), so the chart always matches the stats selector. Backends predating the endpoint (404) fall back to the latest checks, labeled **"Latest 20 checks"** — it never implies a period it doesn't cover.
+
+## Roles
+
+The role is always re-resolved from the backend (`GET /organization/:id` → `currentUserRole`) when entering or switching an organization — no cached localStorage role. Privileged controls stay hidden until the role resolves; failures resolve to no role (controls hidden), and a 403 demotes the view immediately.
+
+## Vercel SPA routing
+
+`vercel.json` rewrites all paths to `index.html`, so deep links like `/app/:orgId/monitors/:monitorId` survive refresh and direct navigation.
+
 ## Themes
 
 Light and dark themes with a toggle in the header (and on the public home page). The choice is stored in `localStorage` (`pulsewatch.theme`); the first visit follows the OS `prefers-color-scheme` preference, defaulting to dark. Both palettes are CSS variables in `src/styles/globals.css`, and the response-time chart re-reads them at render time.
@@ -81,4 +101,4 @@ The backend has no "my membership" endpoint, so the UI keeps a per-organization 
 1. **Redeploy** the backend: the live deployment still predates the CORS commit and the members/role endpoints below.
 2. ~~`GET /organization/:id/members`~~ — added by you; the frontend now renders the real member list with emails, falling back to a local roster on old deployments (404).
 3. ~~"my role" in org detail~~ — added as `currentUserRole`; the frontend uses it on first visit per organization. A 403 still demotes the stored hint.
-4. Members are added by **user UUID**, not email — an email lookup endpoint would improve the add-member form.
+4. Members are added by **user UUID**, not email — an email lookup endpoint or email invitations would improve the add-member form. The members page no longer falls back to a local roster: a 404 on the list endpoint shows a backend-compatibility error instead.

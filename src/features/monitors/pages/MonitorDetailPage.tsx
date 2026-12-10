@@ -8,6 +8,7 @@ import {
   getMonitor,
   getChecks,
   getMonitorStats,
+  getMonitorTimeseries,
   pauseMonitor,
   resumeMonitor,
   runManualCheck,
@@ -43,7 +44,15 @@ import { EditMonitorDialog } from "../components/MonitorFormDialog";
 import { formatMs, formatNumber, formatPercent } from "@/lib/utils";
 
 const CHECKS_LIMIT = 20;
-const MANUAL_CHECK_REFRESH_DELAY_MS = 15_000;
+
+/** Poll a queued manual check every few seconds until a NEW check lands
+ * (the worker may be busy), giving up after this timeout. */
+const MANUAL_CHECK_POLL_INTERVAL_MS = 3_000;
+const MANUAL_CHECK_POLL_TIMEOUT_MS = 60_000;
+
+/** Clamp for the monitor's intervalSeconds when auto-refreshing data. */
+const MIN_REFRESH_MS = 10_000;
+const MAX_REFRESH_MS = 60_000;
 
 export default function MonitorDetailPage() {
   const { organizationId = "", monitorId = "" } = useParams<{
@@ -66,16 +75,44 @@ export default function MonitorDetailPage() {
     enabled: organizationId !== "" && monitorId !== "",
   });
 
+  const monitor = monitorQuery.data;
+  const active = monitor?.status === "ACTIVE";
+
+  /** Poll slightly slower than the monitor's own check interval so new
+   * results arrive on screen without the user hitting Refresh. Paused
+   * monitors produce no new data, so they don't need polling. */
+  const refreshIntervalMs = monitor
+    ? Math.min(
+        MAX_REFRESH_MS,
+        Math.max(MIN_REFRESH_MS, (monitor.intervalSeconds + 5) * 1000),
+      )
+    : MIN_REFRESH_MS;
+
   const checksQuery = useQuery({
     queryKey: queryKeys.monitorChecks(organizationId, monitorId, checksPage, CHECKS_LIMIT),
     queryFn: () => getChecks(organizationId, monitorId, { page: checksPage, limit: CHECKS_LIMIT }),
     enabled: organizationId !== "" && monitorId !== "",
+    refetchInterval: active ? refreshIntervalMs : false,
   });
 
   const statsQuery = useQuery({
     queryKey: queryKeys.monitorStats(organizationId, monitorId, statsPeriod),
     queryFn: () => getMonitorStats(organizationId, monitorId, statsPeriod),
     enabled: organizationId !== "" && monitorId !== "",
+    refetchInterval: active ? refreshIntervalMs : false,
+  });
+
+  // Bucketed series matching the selected period. Older backends answer 404;
+  // the chart then falls back to the latest checks, honestly labeled.
+  const timeseriesQuery = useQuery({
+    queryKey: queryKeys.monitorTimeseries(organizationId, monitorId, statsPeriod),
+    queryFn: () => getMonitorTimeseries(organizationId, monitorId, statsPeriod),
+    enabled: organizationId !== "" && monitorId !== "",
+    retry: (failureCount, error) => {
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      return status !== 404 && failureCount < 2;
+    },
+    refetchInterval: active ? refreshIntervalMs : false,
   });
 
   const invalidateMonitor = () => {
@@ -106,18 +143,54 @@ export default function MonitorDetailPage() {
     },
   });
 
+  const invalidateMonitorData = () => {
+    void queryClient.invalidateQueries({ queryKey: ["monitor", organizationId, monitorId] });
+    void queryClient.invalidateQueries({ queryKey: ["monitor-checks", organizationId, monitorId] });
+    void queryClient.invalidateQueries({ queryKey: ["monitor-stats", organizationId, monitorId] });
+    void queryClient.invalidateQueries({ queryKey: ["monitor-timeseries", organizationId, monitorId] });
+  };
+
+  /**
+   * After queuing a manual check, poll the history every few seconds until a
+   * check NEWER than the queue timestamp arrives, then stop. Gives up after
+   * MANUAL_CHECK_POLL_TIMEOUT_MS — the auto-refresh will pick it up later.
+   */
+  const pollForQueuedCheck = (queuedAt: Date) => {
+    const startedAt = Date.now();
+
+    const poll = async () => {
+      if (Date.now() - startedAt > MANUAL_CHECK_POLL_TIMEOUT_MS) {
+        toast.info("The manual check is still queued — results will appear shortly.");
+        invalidateMonitorData();
+        return;
+      }
+
+      let hasNewerCheck = false;
+      try {
+        const page = await getChecks(organizationId, monitorId, { page: 1, limit: 1 });
+        const newest = page.data[0];
+        hasNewerCheck = newest ? new Date(newest.checkedAt) > queuedAt : false;
+      } catch {
+        // transient error: try again on the next tick
+      }
+
+      if (hasNewerCheck) {
+        invalidateMonitorData();
+        toast.success("New check result arrived");
+      } else {
+        window.setTimeout(() => void poll(), MANUAL_CHECK_POLL_INTERVAL_MS);
+      }
+    };
+
+    window.setTimeout(() => void poll(), MANUAL_CHECK_POLL_INTERVAL_MS);
+  };
+
   const manualCheckMutation = useMutation({
     mutationFn: () => runManualCheck(organizationId, monitorId),
     onMutate: () => setManualCheckPending(true),
     onSuccess: (response) => {
       toast.success(response.message ?? "Manual check queued");
-      // The check runs asynchronously in BullMQ: give the worker time to
-      // process it, then refresh the check history. No fabricated results.
-      window.setTimeout(() => {
-        void queryClient.invalidateQueries({ queryKey: ["monitor-checks", organizationId, monitorId] });
-        void queryClient.invalidateQueries({ queryKey: ["monitor-stats", organizationId, monitorId] });
-        void queryClient.invalidateQueries({ queryKey: ["monitor", organizationId, monitorId] });
-      }, MANUAL_CHECK_REFRESH_DELAY_MS);
+      pollForQueuedCheck(new Date());
     },
     onError: (error) => {
       const status = (error as { response?: { status?: number } })?.response?.status;
@@ -130,8 +203,6 @@ export default function MonitorDetailPage() {
   const deleteMutation = useMutation({
     mutationFn: () => deleteMonitor(organizationId, monitorId),
   });
-
-  const monitor = monitorQuery.data;
 
   if (monitorQuery.isLoading) {
     return (
@@ -157,7 +228,6 @@ export default function MonitorDetailPage() {
 
   const stats = statsQuery.data;
   const latestCheck = checksQuery.data?.data?.[0] ?? null;
-  const active = monitor.status === "ACTIVE";
 
   return (
     <div className="space-y-6">
@@ -307,7 +377,16 @@ export default function MonitorDetailPage() {
                   </div>
                 ))}
               </div>
-              <ResponseTimeChart checks={checksQuery.data?.data ?? []} />
+              <ResponseTimeChart
+                timeseries={timeseriesQuery.isSuccess ? timeseriesQuery.data?.points : undefined}
+                bucketSeconds={timeseriesQuery.data?.bucketSeconds}
+                checks={checksQuery.data?.data ?? []}
+                label={
+                  timeseriesQuery.isSuccess
+                    ? `Average response time (${statsPeriod})`
+                    : "Latest 20 checks"
+                }
+              />
             </>
           )}
         </CardContent>

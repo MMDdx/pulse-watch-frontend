@@ -13,6 +13,7 @@
   --color-faint-foreground: #5d6f8f;
   --color-primary: #06b6d4;
   --color-primary-foreground: #05202b;
+  --color-sidebar: #0e1729;
   --color-success: #10b981;
   --color-destructive: #ef4444;
   --color-warning: #f59e0b;
@@ -33,6 +34,7 @@
   --color-faint-foreground: #7a8aa6;
   --color-primary: #0891b2;
   --color-primary-foreground: #ffffff;
+  --color-sidebar: #eaf0f7;
   --color-success: #059669;
   --color-destructive: #dc2626;
   --color-warning: #d97706;
