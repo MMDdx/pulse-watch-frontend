@@ -1,18 +1,33 @@
 import { api } from "@/lib/api-client";
 import type { Incident } from "@/types/api";
 
-/** List incidents for an organization (includes monitor id/name/url). */
+/** List incidents for an organization (includes monitor + acknowledgedBy). */
 export async function getIncidents(organizationId: string): Promise<Incident[]> {
   return (await api.get<Incident[]>(`/incident/${organizationId}`)).data;
 }
 
 /**
- * Incident detail. NOTE: this endpoint returns the incident WITHOUT the
- * monitor object (plain findFirst) — the UI resolves the monitor from the
- * monitors list for display.
+ * Incident detail. The endpoint returns the incident including its monitor
+ * and acknowledgedBy user (both via Prisma include), so the detail page can
+ * render them directly.
  */
 export async function getIncident(organizationId: string, incidentId: string): Promise<Incident> {
   return (await api.get<Incident>(`/incident/${organizationId}/${incidentId}`)).data;
+}
+
+/**
+ * Acknowledge an OPEN incident (POST /incident/:orgId/:incidentId/acknowledge).
+ * Any organization member may acknowledge; only OPEN incidents transition to
+ * ACKNOWLEDGED; repeat acknowledgments keep the original user/timestamp;
+ * RESOLVED incidents answer 409. Returns the updated incident.
+ */
+export async function acknowledgeIncident(
+  organizationId: string,
+  incidentId: string,
+): Promise<Incident> {
+  return (
+    await api.post<Incident>(`/incident/${organizationId}/${incidentId}/acknowledge`)
+  ).data;
 }
 
 /**

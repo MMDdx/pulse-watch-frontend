@@ -1,5 +1,11 @@
 import { Badge } from "@/components/ui/badge";
-import type { CheckStatus, IncidentStatus, MonitorStatus, OrganizationRole } from "@/types/api";
+import type {
+  CheckStatus,
+  IncidentStatus,
+  InvitationStatus,
+  MonitorStatus,
+  OrganizationRole,
+} from "@/types/api";
 
 /**
  * Monitor status (ACTIVE / PAUSED). NOTE: ACTIVE only means the monitor is
@@ -27,4 +33,18 @@ export function IncidentStatusBadge({ status }: { status: IncidentStatus }) {
 export function RoleBadge({ role }: { role: OrganizationRole }) {
   const variant = role === "OWNER" ? "default" : role === "ADMIN" ? "outline" : "neutral";
   return <Badge variant={variant}>{role}</Badge>;
+}
+
+/** Invitation status. EXPIRED is the backend's dynamically computed status
+ * for a PENDING invitation past its expiry — never altered client-side. */
+export function InvitationStatusBadge({ status }: { status: InvitationStatus }) {
+  const variant =
+    status === "PENDING"
+      ? "warning"
+      : status === "ACCEPTED"
+        ? "success"
+        : status === "REVOKED"
+          ? "destructive"
+          : "neutral";
+  return <Badge variant={variant}>{status}</Badge>;
 }

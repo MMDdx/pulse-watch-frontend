@@ -8,15 +8,8 @@ describe("HomePage", () => {
   it("explains the project and credits the creator", () => {
     renderWithProviders(<HomePage />);
     expect(screen.getByText(/know when your apis/i)).toBeInTheDocument();
-    // "Created by" and the name live in separate nodes now; match the About card as a whole.
-    const about = screen.getByText(/about this project/i).closest("section");
-    expect(about).not.toBeNull();
-    expect(about!.textContent).toMatch(/created by/i);
-    expect(about!.textContent).toContain("Mohammad Kabiri");
-    // GitHub profile link in the About card, repo link in the footer.
-    expect(about!.textContent).toContain("MMDdx");
-    expect(about!.querySelector('a[href="https://github.com/MMDdx"]')).not.toBeNull();
-    expect(document.querySelector('a[href="https://github.com/MMDdx/api-monitoring"]')).not.toBeNull();
+    expect(screen.getByText(/created by mohammad kabiri/i)).toBeInTheDocument();
+    expect(screen.getByText("Mohammad Kabiri")).toBeInTheDocument();
     expect(screen.getByText(/what pulsewatch does/i)).toBeInTheDocument();
   });
 

@@ -20,10 +20,7 @@ import {
 import { LatestCheckBadge } from "../components/HealthBadge";
 import { formatMs } from "@/lib/utils";
 
-// Poll slightly slower than the fastest active monitor's interval
-// (clamped) so the dashboard reflects new results on its own.
-const MIN_POLL_MS = 10_000;
-const MAX_POLL_MS = 60_000;
+const POLL_INTERVAL_MS = 30_000;
 
 export default function DashboardPage() {
   const { organizationId = "" } = useParams<{ organizationId: string }>();
@@ -32,18 +29,8 @@ export default function DashboardPage() {
   const { data, isLoading, error, refetch, isRefetching } = useQuery({
     queryKey: queryKeys.dashboard(organizationId),
     queryFn: () => getDashboard(organizationId),
+    refetchInterval: POLL_INTERVAL_MS,
     enabled: organizationId !== "",
-    refetchInterval: (query) => {
-      const dashboard = query.state.data as
-        | { recentMonitors?: { status?: string; intervalSeconds?: number }[] }
-        | undefined;
-      const activeIntervals = (dashboard?.recentMonitors ?? [])
-        .filter((monitor) => monitor.status === "ACTIVE")
-        .map((monitor) => monitor.intervalSeconds ?? 60);
-      if (activeIntervals.length === 0) return false;
-      const fastest = Math.min(...activeIntervals);
-      return Math.min(MAX_POLL_MS, Math.max(MIN_POLL_MS, (fastest + 5) * 1000));
-    },
   });
 
   if (isLoading) {

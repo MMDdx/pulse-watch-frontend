@@ -77,11 +77,12 @@ export function renderAtRoute(
   );
 }
 
-export function authenticate(_organizationId = "org-1"): void {
+export function authenticate(organizationId = "org-1"): void {
   storeToken(mockToken);
   // Seed the optimistic OWNER role hint so admin actions render in tests;
   // the backend (MSW) still enforces real authorization on each request.
   try {
+    localStorage.setItem("pulsewatch.roles", JSON.stringify({ [organizationId]: "OWNER" }));
   } catch {
     /* ignore */
   }
@@ -89,4 +90,6 @@ export function authenticate(_organizationId = "org-1"): void {
 
 export function clearAuthentication(): void {
   localStorage.removeItem(TOKEN_STORAGE_KEY);
+  localStorage.removeItem("pulsewatch.roles");
+  localStorage.removeItem("pulsewatch.roster.org-1");
 }

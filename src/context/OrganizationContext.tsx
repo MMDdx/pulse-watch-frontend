@@ -3,12 +3,37 @@ import { useQueryClient } from "@tanstack/react-query";
 import { getMyRole } from "@/features/organizations/api/organizations-api";
 import type { OrganizationRole } from "@/types/api";
 
+const ROLE_STORAGE_PREFIX = "pulsewatch.roles";
+
+/** Role hint cache: purely a UX speedup — the server response is always
+ * authoritative and a 403 on any action demotes it immediately. */
+export function saveRoleHint(orgId: string, role: OrganizationRole): void {
+  try {
+    const all = JSON.parse(localStorage.getItem(ROLE_STORAGE_PREFIX) ?? "{}") as Record<string, string>;
+    all[orgId] = role;
+    localStorage.setItem(ROLE_STORAGE_PREFIX, JSON.stringify(all));
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+function loadRoleHint(orgId: string): OrganizationRole | null {
+  try {
+    const all = JSON.parse(
+      localStorage.getItem(ROLE_STORAGE_PREFIX) ?? "{}",
+    ) as Record<string, OrganizationRole>;
+    return all[orgId] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 interface OrganizationContextState {
   organizationId: string | null;
-  /** Authoritative role from the backend (GET /organization/:id →
-   * currentUserRole). null while loading or when it could not be resolved. */
+  /** Server-resolved role; null while resolving or when it could not be
+   * determined — privileged UI stays hidden until a role is known. */
   role: OrganizationRole | null;
-  /** True once the backend responded (even if the role is unknown). */
+  /** True once the role request settled (resolved or failed). */
   roleResolved: boolean;
   isAdmin: boolean;
   selectOrganization: (orgId: string | null) => void;
@@ -34,47 +59,51 @@ export function OrganizationProvider({ children }: { children: ReactNode }) {
         },
       });
       setOrganizationId(orgId);
-      // The role is NOT carried over: it is re-resolved from the backend on
-      // every switch (an owner may have changed it since the last visit).
-      setRole(null);
-      setRoleResolved(false);
+      // Start from the cached hint (if any) but always re-resolve from the
+      // server below — the hint is never the authority.
+      setRole(orgId ? loadRoleHint(orgId) : null);
+      setRoleResolved(!orgId);
     },
     [queryClient],
   );
 
-  // Always resolve the authoritative role when entering/switching an org.
-  // A missing currentUserRole (older backend) or a failed request resolves
-  // to null — privileged actions stay hidden, never an optimistic OWNER.
+  // Resolve the authoritative role from GET /organization/:id →
+  // currentUserRole every time an organization is selected. On failure the
+  // role drops to null and privileged controls stay hidden; a 403 on a
+  // later action demotes the hint as before. Nothing assumes OWNER.
   useEffect(() => {
     let cancelled = false;
-    if (organizationId) {
-      getMyRole(organizationId)
-        .then((resolved) => {
-          if (cancelled) return;
-          setRole(resolved);
-          setRoleResolved(true);
-        })
-        .catch(() => {
-          if (cancelled) return;
-          setRole(null);
-          setRoleResolved(true);
-        });
-    }
+    if (!organizationId) return;
+    getMyRole(organizationId)
+      .then((resolved) => {
+        if (cancelled) return;
+        setRole(resolved);
+        saveRoleHint(organizationId, resolved);
+        setRoleResolved(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setRole(null); // never assume OWNER on failure
+        setRoleResolved(true);
+      });
     return () => {
       cancelled = true;
     };
   }, [organizationId]);
 
-  /** 403 from a management action: the server just said we are not
-   * privileged — demote the view immediately. */
-  const demoteRole = useCallback(() => setRole("MEMBER"), []);
+  const demoteRole = useCallback(() => {
+    if (organizationId) {
+      saveRoleHint(organizationId, "MEMBER");
+      setRole("MEMBER");
+    }
+  }, [organizationId]);
 
   const value = useMemo(
     () => ({
       organizationId,
       role,
       roleResolved,
-      isAdmin: roleResolved && (role === "OWNER" || role === "ADMIN"),
+      isAdmin: role === "OWNER" || role === "ADMIN",
       selectOrganization,
       demoteRole,
     }),

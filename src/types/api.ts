@@ -64,6 +64,12 @@ export interface IncidentMonitorRef {
   url: string;
 }
 
+/** User who acknowledged an incident (backend: select id + email). */
+export interface IncidentAcknowledger {
+  id: string;
+  email: string;
+}
+
 export interface Incident {
   id: string;
   monitorId: string;
@@ -71,10 +77,82 @@ export interface Incident {
   status: IncidentStatus;
   startedAt: string;
   resolvedAt: string | null;
+  /** Set when the incident was acknowledged; preserved after resolution. */
+  acknowledgedAt: string | null;
+  acknowledgedById: string | null;
+  /** Included by both the list and detail endpoints (include acknowledgedBy). */
+  acknowledgedBy?: IncidentAcknowledger | null;
   createdAt: string;
   updatedAt: string;
-  /** Present in list responses (include: { monitor }); absent in detail response. */
+  /** Included by both the list and detail endpoints (include monitor). */
   monitor?: IncidentMonitorRef;
+}
+
+/** Monitor response-time time series (GET /organizations/:orgId/monitors/:monitorId/timeseries). */
+export interface MonitorTimeSeriesPoint {
+  bucket: string;
+  averageResponseTime: number | null;
+  failed: number;
+  checks: number;
+}
+
+export interface MonitorTimeSeriesResponse {
+  period: StatsPeriod;
+  bucketSeconds: number;
+  points: MonitorTimeSeriesPoint[];
+}
+
+/** Invitation status. EXPIRED is computed by the backend for PENDING
+ * invitations whose expiresAt is in the past — it is never a stored status. */
+export type InvitationStatus = "PENDING" | "ACCEPTED" | "REVOKED" | "EXPIRED";
+
+/** Invitation entry of GET /organization/:id/invitations. */
+export interface OrganizationInvitation {
+  id: string;
+  email: string;
+  role: Exclude<OrganizationRole, "OWNER">;
+  status: InvitationStatus;
+  expiresAt: string;
+  acceptedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+  invitedBy: { id: string; email: string } | null;
+}
+
+export interface OrganizationInvitationsResponse {
+  invitations: OrganizationInvitation[];
+}
+
+/** Response of POST /organization/:id/invitations — never contains the raw token. */
+export interface CreateInvitationResponse {
+  id: string;
+  email: string;
+  role: Exclude<OrganizationRole, "OWNER">;
+  status: "PENDING";
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface CreateInvitationInput {
+  email: string;
+  role?: Exclude<OrganizationRole, "OWNER">;
+}
+
+/** Response of DELETE /organization/:id/invitations/:invitationId. */
+export interface RevokeInvitationResponse {
+  id: string;
+  status: "REVOKED";
+}
+
+export interface AcceptInvitationResponse {
+  message: string;
+  organization: {
+    id: string;
+    name: string;
+    slug: string;
+  };
+  role: OrganizationRole;
+  acceptedAt: string;
 }
 
 export interface LoginResponse {
@@ -107,20 +185,6 @@ export interface OrganizationMemberEntry {
 
 export interface OrganizationMembersResponse {
   members: OrganizationMemberEntry[];
-}
-
-/** One bucket of GET /organizations/:orgId/monitors/:id/timeseries. */
-export interface TimeseriesPoint {
-  bucket: string;
-  averageResponseTime: number | null;
-  checks: number;
-  failed: number;
-}
-
-export interface TimeseriesResponse {
-  period: StatsPeriod;
-  bucketSeconds: number;
-  points: TimeseriesPoint[];
 }
 
 /** Dashboard response from GET /organizations/:orgId/dashboard. */

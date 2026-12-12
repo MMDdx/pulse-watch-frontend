@@ -1,5 +1,12 @@
 import { api } from "@/lib/api-client";
-import type { ChecksPage, ManualCheckResponse, Monitor, MonitorStats, StatsPeriod, TimeseriesResponse } from "@/types/api";
+import type {
+  ChecksPage,
+  ManualCheckResponse,
+  Monitor,
+  MonitorStats,
+  MonitorTimeSeriesResponse,
+  StatsPeriod,
+} from "@/types/api";
 
 export interface CreateMonitorInput {
   name: string;
@@ -93,17 +100,18 @@ export async function getMonitorStats(
 }
 
 /**
- * Bucketed response-time series for the selected period (1h → 1m buckets,
- * 24h → 15m, 7d → 2h). Newer backend versions only; older deployments
- * answer 404 and callers fall back to the latest-checks chart.
+ * Response-time time series: GET /organizations/:orgId/monitors/:monitorId/timeseries?period=1h|24h|7d.
+ * The backend buckets checks server-side (1h→60s, 24h→15m, 7d→2h buckets) and
+ * returns actual average response times per bucket — null when a bucket has no
+ * successful check. Only buckets with data are returned.
  */
 export async function getMonitorTimeseries(
   organizationId: string,
   monitorId: string,
   period: StatsPeriod,
-): Promise<TimeseriesResponse> {
+): Promise<MonitorTimeSeriesResponse> {
   return (
-    await api.get<TimeseriesResponse>(
+    await api.get<MonitorTimeSeriesResponse>(
       `/organizations/${organizationId}/monitors/${monitorId}/timeseries`,
       { params: { period } },
     )

@@ -17,33 +17,12 @@ The web application for Pulsewatch — an API monitoring platform built on the N
 ## Getting started
 
 ```bash
-cd frontend
 bun install
 cp .env.example .env   # adjust VITE_API_BASE_URL if needed
 bun run dev            # http://localhost:5173
 ```
 
-The frontend calls `VITE_API_BASE_URL` directly, so the backend must allow the frontend origin. The backend (as of the commit "preparing the app for a front end") reads allowed origins from `FRONTEND_ORIGIN` (comma-separated) and always allows `http://localhost:5173` outside production. Set `FRONTEND_ORIGIN` on the backend to your deployed frontend URL in production. **If the deployment predates that commit, the API sends no CORS headers and browsers will block requests — redeploy the latest main.**
-
-## Auto-refresh
-
-Data refreshes on its own — users never need to hit Refresh:
-
-- **Monitor detail**: monitors/checks/stats/timeseries poll slightly slower than the monitor's own interval (`intervalSeconds + 5s`, clamped to 10–60s). Paused monitors stop polling.
-- **Monitors list / dashboard**: poll relative to the fastest ACTIVE monitor's interval (same clamp).
-- **Manual check**: the queue timestamp is captured *before* the request is submitted; the history is then polled every 3s until a check newer than that timestamp lands (max 60s), so even a very fast worker is counted.
-
-## Response-time chart
-
-The chart uses `GET /organizations/:orgId/monitors/:id/timeseries?period=1h|24h|7d` — one point per time bucket within the selected period (1h → 1m buckets, 24h → 15m, 7d → 2h), so the chart always matches the stats selector. Backends predating the endpoint (404) fall back to the latest checks with an **evenly spaced x-axis (band scale)** — important when the backend idles between bursts (Render free tier sleeps → hours-long gaps, then several checks seconds apart): a time scale would squeeze those fresh checks into a single pixel, while band spacing shows every check as its own visible point.
-
-## Roles
-
-The role is always re-resolved from the backend (`GET /organization/:id` → `currentUserRole`) when entering or switching an organization — no cached localStorage role. A missing field or a failed request resolves to **no role**: administrative controls stay hidden (never an optimistic OWNER). Privileged controls are hidden until the role resolves, and a 403 demotes the view immediately.
-
-## Vercel SPA routing
-
-`vercel.json` rewrites all paths to `index.html`, so deep links like `/app/:orgId/monitors/:monitorId` survive refresh and direct navigation. The backend's CORS allowlist is driven by `FRONTEND_ORIGIN` (comma-separated); set your Vercel URL(s) there on deploy.
+The frontend calls `VITE_API_BASE_URL` directly, so the backend must allow the frontend origin. The backend reads allowed origins from `FRONTEND_ORIGIN` (comma-separated) and always allows `http://localhost:5173` outside production. Set `FRONTEND_ORIGIN` on the backend to your deployed frontend URL in production. The backend also reads `FRONTEND_URL` to build invitation links (`FRONTEND_URL/accept-invitation?token=…`).
 
 ## Themes
 
@@ -52,6 +31,49 @@ Light and dark themes with a toggle in the header (and on the public home page).
 ## Public home page
 
 `/` is a public landing page explaining the project — uptime monitoring, scheduled & manual checks, stats, automatic incidents — with an About section crediting **Mohammad Kabiri**. Sign-in users get a direct "Open dashboard" link.
+
+## Routes
+
+| Route | Description |
+| --- | --- |
+| `/` | Public landing page |
+| `/login`, `/register` | Authentication (redirects away when already signed in) |
+| `/accept-invitation` | Public invitation acceptance — captures the token from `?token=…` into `sessionStorage`, then guides the visitor through login/registration before accepting |
+| `/app` | Organization selection (requires sign-in) |
+| `/app/:organizationId/dashboard` | Organization dashboard |
+| `/app/:organizationId/monitors[...]` | Monitor list, create, detail (timeseries chart, manual check, lifecycle) |
+| `/app/:organizationId/incidents[/:incidentId]` | Incident list and detail (acknowledgment) |
+| `/app/:organizationId/members` | Member roster + email invitation management |
+
+## Incident acknowledgment
+
+Any organization member can acknowledge an **OPEN** incident from its detail page (`POST /incident/:orgId/:incidentId/acknowledge`). The button disappears once the incident is `ACKNOWLEDGED` or `RESOLVED`; repeat acknowledgments are idempotent on the backend (the original acknowledging user and timestamp are kept), and `RESOLVED` incidents answer `409`. The detail page and list show who acknowledged an incident and when; the information is preserved after the worker auto-resolves the incident on recovery. There is deliberately no manual "resolve" action — resolution is owned by the backend monitoring worker. A `409` from the acknowledge endpoint refreshes the incident so the latest server state is shown.
+
+## Email invitations
+
+Members are added **by email invitation**, not user UUID:
+
+1. An OWNER (or an ADMIN, for the MEMBER role) enters an email and role on the members page (`POST /organization/:id/invitations`, default role MEMBER; OWNER is never offered — the backend rejects it with 400).
+2. The backend generates a secure token, stores only its SHA-256 hash, and emails the raw token as a link (`FRONTEND_URL/accept-invitation?token=…`) via Maileroo. The raw token is never present in any API response, and the frontend never renders or logs it.
+3. The invitations list (`GET /organization/:id/invitations`) shows PENDING / ACCEPTED / REVOKED / **EXPIRED** badges — EXPIRED is computed by the backend for a pending invitation past its 7-day expiry, never altered client-side.
+4. PENDING invitations can be **revoked** (`DELETE /organization/:id/invitations/:invitationId`, with a confirmation dialog; revoking an accepted/expired invitation answers 409).
+5. EXPIRED/REVOKED invitations can be **reinvited** — the same create endpoint re-issues the record with a fresh token and expiry. An active invitation for the same email answers 409 ("An active invitation already exists for this email.").
+
+Authorization (server-enforced; the UI hides what the role does not allow): OWNER invites MEMBER/ADMIN and revokes any invitation; ADMIN invites and revokes MEMBERs only; MEMBERs see neither form nor list.
+
+## Invitation acceptance
+
+`/accept-invitation` is public, but **acceptance requires a signed-in user** (backend contract: `POST /invitations/accept` is JWT-guarded):
+
+- The page reads `?token=…` once, stores it in `sessionStorage` (key `pulsewatch.pendingInvitationToken` — never `localStorage`), and immediately strips it from the URL with a replace navigation. The token is never logged or rendered.
+- Unauthenticated visitors see a "You're invited to join Pulsewatch." screen with Sign-in / Create-account links; the token survives the login/registration round trip in the same browser tab.
+- Authenticated users see "You're about to join an organization." and an **Accept Invitation** button.
+- On success the stored token is cleared, organization queries are invalidated, and the user is navigated to `/app/:organizationId/dashboard` using the organization the backend returned.
+- The backend enforces that the signed-in email matches the invited email; on `403` the page explains the mismatch and offers account switching. `409` messages differentiate already-accepted / revoked / expired / already-a-member. `404` shows an unavailable invitation; `429` shows retry guidance; `5xx` shows a retryable error and preserves the token.
+
+## Role resolution
+
+`GET /organization/:id` returns `currentUserRole`. The role is re-fetched from the server every time an organization is entered or switched; the localStorage hint (`pulsewatch.roles`) is only a cache to avoid flashing hidden controls and is never the authority. Privileged controls stay hidden until the role resolves, and any `403` demotes the UI immediately. The backend is always the authority — hidden buttons are a UX nicety, not a security boundary.
 
 ## Scripts
 
@@ -71,14 +93,16 @@ Light and dark themes with a toggle in the header (and on the public home page).
 | `VITE_API_BASE_URL` | **Required.** Base URL of the NestJS API, no trailing slash. Remote: `https://pulsewatch-wviv.onrender.com`; local backend: `http://localhost:3000`. There is no hard-coded fallback — a build without it shows a configuration screen instead of calling a wrong host. |
 | `VITE_API_TIMEOUT_MS` | Optional request timeout (default 30000). Generous because Render's free tier takes ~50s to wake a sleeping API; without it, create actions could spin forever. |
 
+Deployment: `vercel.json` contains the SPA rewrite so direct navigation and refresh on nested React Router routes work on Vercel.
+
 ## Project layout
 
 Feature-based structure under `src/`:
 
 - `app/` — `App.tsx`, `router.tsx`, `providers.tsx`
 - `components/` — `ui/` (design system primitives), `layout/` (shell, sidebar, header, mobile nav, org switcher), `shared/` (badges, stat cards, states, pagination, confirm dialog)
-- `features/` — `auth`, `organizations`, `dashboard`, `monitors`, `incidents`, `members` (each with `api/`, `pages/`, `components/`, `schemas/`, `types/` as applicable)
-- `context/` — `AuthContext` (token lifecycle) and `OrganizationContext` (org scoping + role hints)
+- `features/` — `auth`, `organizations` (incl. `invitations-api`, `InvitationsSection`, `AcceptInvitationPage`), `dashboard`, `monitors`, `incidents` (acknowledgment), `members`
+- `context/` — `AuthContext` (token lifecycle) and `OrganizationContext` (org scoping + server-resolved role)
 - `hooks/` — shared mutation-error helper
 - `lib/` — `api-client.ts` (Axios + interceptors), `query-client.ts` (query keys), `utils.ts`
 - `types/` — API response types mirrored from the Prisma schema
@@ -86,19 +110,8 @@ Feature-based structure under `src/`:
 
 ## How it talks to the backend
 
-All endpoints are called exactly as the NestJS controllers define them (no global prefix): `POST /auth/login|register`, `GET|POST /organization`, `GET /organization/:id`, members add/remove, `GET /organizations/:orgId/dashboard`, monitors CRUD + `pause`/`resume`/`check` (202) + `checks` (page/limit) + `stats` (1h|24h|7d), `GET /incident/:orgId[/:incidentId]`.
+All endpoints are called exactly as the NestJS controllers define them (no global prefix): `POST /auth/login|register`, `GET|POST /organization`, `GET /organization/:id` (incl. `currentUserRole`), `GET /organization/:id/members`, `POST /organization/:id/invitations`, `GET /organization/:id/invitations`, `DELETE /organization/:id/invitations/:invitationId`, `POST /invitations/accept`, `GET /organizations/:orgId/dashboard`, monitors CRUD + `pause`/`resume`/`check` (202) + `checks` (page/limit) + `stats` (1h|24h|7d) + `timeseries` (1h|24h|7d, server-bucketed response-time averages), `GET /incident/:orgId[/:incidentId]`, `POST /incident/:orgId/:incidentId/acknowledge`.
 
-Authentication: login returns `{ accessToken }` (JWT); the token is stored in `localStorage` and attached as a bearer header. Any 401 clears the session and redirects to `/login`. No refresh-token endpoint exists in the backend, so expiry requires re-login.
+Authentication: login returns `{ accessToken }` (JWT); the token is stored in `localStorage` and attached as a bearer header. Any 401 clears the session and redirects to `/login`. No refresh-token endpoint exists in the backend, so expiry requires re-login. Registration does **not** return a token — the register page signs in right after registering.
 
-Monitoring behavior surfaced by the UI (owned by the backend): checks run through BullMQ + Redis; incidents open automatically after 3 consecutive failures and auto-resolve on recovery; monitors pause after 6 consecutive failures with email notification; manual checks are queued (HTTP 202) and never fabricated client-side.
-
-## Role-based UI
-
-The backend has no "my membership" endpoint, so the UI keeps a per-organization role hint (optimistically OWNER, demoted to MEMBER on the first 403). The backend is always the authority — hidden buttons are a UX nicety, not a security boundary. The members page shows a locally-tracked roster because no member-list endpoint exists.
-
-## Known backend gaps (would require backend work)
-
-1. **Redeploy** the backend: the live deployment still predates the CORS commit and the members/role endpoints below.
-2. ~~`GET /organization/:id/members`~~ — added by you; the frontend now renders the real member list with emails, falling back to a local roster on old deployments (404).
-3. ~~"my role" in org detail~~ — added as `currentUserRole`; the frontend uses it on first visit per organization. A 403 still demotes the stored hint.
-4. Members are added by **user UUID**, not email — an email lookup endpoint would improve the add-member form.
+Monitoring behavior surfaced by the UI (owned by the backend): checks run through BullMQ + Redis; incidents open automatically after 3 consecutive failures and auto-resolve on recovery; monitors pause after 6 consecutive failures with email notification; manual checks are queued (HTTP 202), the check history is polled every 3 s until a check newer than the submission timestamp appears (60 s cap) and no result is ever fabricated client-side.

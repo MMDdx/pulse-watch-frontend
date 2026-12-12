@@ -139,6 +139,15 @@ export default function IncidentsPage() {
                     </p>
                   </div>
                   <IncidentStatusBadge status={incident.status} />
+                  {/* Acknowledgment info — only when the incident was acknowledged. */}
+                  {incident.acknowledgedBy && (
+                    <span
+                      className="hidden max-w-40 truncate text-[11px] text-muted-foreground sm:inline-block"
+                      title={`Acknowledged by ${incident.acknowledgedBy.email}`}
+                    >
+                      ack · {incident.acknowledgedBy.email}
+                    </span>
+                  )}
                   <div className="ml-auto text-right text-[11px] text-muted-foreground">
                     <span className="block">
                       opened{" "}
@@ -147,7 +156,9 @@ export default function IncidentsPage() {
                     <span className="block text-faint-foreground">
                       {incident.resolvedAt
                         ? `resolved ${formatDistanceToNowStrict(new Date(incident.resolvedAt), { addSuffix: true })}`
-                        : "unresolved"}
+                        : incident.acknowledgedAt
+                          ? `acknowledged ${formatDistanceToNowStrict(new Date(incident.acknowledgedAt), { addSuffix: true })}`
+                          : "unresolved"}
                     </span>
                   </div>
                 </Link>

@@ -6,6 +6,7 @@ import RegisterPage from "@/features/auth/pages/RegisterPage";
 import HomePage from "@/features/home/pages/HomePage";
 import { AppLayout } from "@/components/layout/AppLayout";
 import OrganizationSelectPage from "@/features/organizations/pages/OrganizationSelectPage";
+import AcceptInvitationPage from "@/features/organizations/pages/AcceptInvitationPage";
 import { RequireOrganization } from "@/features/organizations/components/RequireOrganization";
 import DashboardPage from "@/features/dashboard/pages/DashboardPage";
 import MonitorsPage from "@/features/monitors/pages/MonitorsPage";
@@ -59,6 +60,9 @@ export const router = createBrowserRouter([
     children: [
       // Public landing page with the project About section.
       { path: "/", element: <HomePage /> },
+      // Public invitation acceptance (token captured to sessionStorage; the
+      // backend requires a signed-in user, so the page guides login/register).
+      { path: "/accept-invitation", element: <AcceptInvitationPage /> },
       {
         element: <RedirectIfAuthed />,
         children: [

@@ -19,16 +19,117 @@ function requireAuth(request: Request) {
 }
 
 export const organizationId = "org-1";
-
-/** Per-org mocked roles for GET /organization/:id → currentUserRole.
- * Tests override via setMockOrganizationRole(). */
-const mockOrganizationRoles = new Map<string, string>([["org-1", "OWNER"]]);
-
-export function setMockOrganizationRole(orgId: string, role: string): void {
-  mockOrganizationRoles.set(orgId, role);
-}
 export const monitorId = "mon-1";
 export const incidentId = "inc-1";
+
+// ---------------------------------------------------------------------------
+// Shared incident mock state — lets tests acknowledge an incident and then
+// re-read the reflected state through the list/detail handlers.
+// ---------------------------------------------------------------------------
+let incidentState = {
+  status: "OPEN" as "OPEN" | "ACKNOWLEDGED" | "RESOLVED",
+  startedAt: new Date().toISOString(),
+  resolvedAt: null as string | null,
+  acknowledgedAt: null as string | null,
+  acknowledgedById: null as string | null,
+  acknowledgedBy: null as { id: string; email: string } | null,
+};
+
+export function resetIncidentState() {
+  incidentState = {
+    status: "OPEN",
+    startedAt: new Date().toISOString(),
+    resolvedAt: null,
+    acknowledgedAt: null,
+    acknowledgedById: null,
+    acknowledgedBy: null,
+  };
+}
+
+export function setIncidentStatus(status: "OPEN" | "ACKNOWLEDGED" | "RESOLVED") {
+  incidentState.status = status;
+  if (status === "ACKNOWLEDGED" || status === "RESOLVED") {
+    incidentState.acknowledgedAt ??= new Date().toISOString();
+    incidentState.acknowledgedById ??= mockUserId;
+    incidentState.acknowledgedBy ??= { id: mockUserId, email: "owner@test.dev" };
+  }
+  if (status === "RESOLVED") {
+    incidentState.resolvedAt = new Date().toISOString();
+  }
+}
+
+function incidentFixture() {
+  return {
+    id: incidentId,
+    monitorId,
+    title: "Primary API outage",
+    status: incidentState.status,
+    startedAt: incidentState.startedAt,
+    resolvedAt: incidentState.resolvedAt,
+    acknowledgedAt: incidentState.acknowledgedAt,
+    acknowledgedById: incidentState.acknowledgedById,
+    acknowledgedBy: incidentState.acknowledgedBy,
+    createdAt: incidentState.startedAt,
+    updatedAt: new Date().toISOString(),
+    monitor: { id: monitorId, name: "Primary API", url: "https://api.acme.dev/health" },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Shared invitation mock store. Mirrors the backend's OrganizationInvitation
+// model: stored statuses are PENDING/ACCEPTED/REVOKED; EXPIRED is computed
+// for PENDING entries past expiresAt. The raw token is only set when a test
+// seeds one (seedInvitationToken) and is never returned in any response.
+// ---------------------------------------------------------------------------
+interface MockInvitation {
+  id: string;
+  organizationId: string;
+  email: string;
+  role: "MEMBER" | "ADMIN";
+  status: "PENDING" | "ACCEPTED" | "REVOKED";
+  expiresAt: string;
+  acceptedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+  invitedBy: { id: string; email: string } | null;
+  /** Test-only stand-in for the server's tokenHash. Never exposed. */
+  rawToken?: string;
+}
+
+const invitationStore: MockInvitation[] = [];
+
+export function resetInvitationStore() {
+  invitationStore.length = 0;
+}
+
+export interface SeedInvitationOptions {
+  organizationId?: string;
+  email?: string;
+  role?: "MEMBER" | "ADMIN";
+  status?: "PENDING" | "ACCEPTED" | "REVOKED";
+  expiresAt?: Date;
+  rawToken?: string;
+}
+
+/** Seeds an invitation directly (like the backend e2e suite does) and returns it. */
+export function seedInvitation(options: SeedInvitationOptions = {}): MockInvitation {
+  const now = new Date();
+  const invitation: MockInvitation = {
+    id: `inv-seed-${invitationStore.length + 1}-${Math.random().toString(36).slice(2, 8)}`,
+    organizationId: options.organizationId ?? organizationId,
+    email: options.email ?? "owner@test.dev",
+    role: options.role ?? "MEMBER",
+    status: options.status ?? "PENDING",
+    expiresAt: (options.expiresAt ?? new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000)).toISOString(),
+    acceptedAt: options.status === "ACCEPTED" ? now.toISOString() : null,
+    revokedAt: options.status === "REVOKED" ? now.toISOString() : null,
+    createdAt: now.toISOString(),
+    invitedBy: { id: mockUserId, email: "owner@test.dev" },
+    rawToken: options.rawToken,
+  };
+  invitationStore.push(invitation);
+  return invitation;
+}
 
 const monitorFixture = (id: string, status: string) => ({
   id,
@@ -129,7 +230,8 @@ export const handlers = [
       slug: "acme-corp",
       createdAt: "2026-01-01T00:00:00Z",
       updatedAt: "2026-01-01T00:00:00Z",
-      currentUserRole: mockOrganizationRoles.get(params.id as string) ?? "OWNER",
+      // member-org: current user is a MEMBER; admin-org: an ADMIN; else OWNER.
+      currentUserRole: params.id === "member-org" ? "MEMBER" : params.id === "admin-org" ? "ADMIN" : "OWNER",
     });
   }),
 
@@ -302,39 +404,30 @@ export const handlers = [
     });
   }),
 
-  http.get(`${API_BASE}/organizations/:organizationId/monitors/:monitorId/timeseries`, ({ request }) => {
-    const denied = requireAuth(request);
-    if (denied) return denied;
-    // Two 15-minute buckets with a short gap, exercising the chart renderer.
-    const now = Math.floor(Date.now() / 900000) * 900000;
-    return HttpResponse.json({
-      period: "24h",
-      bucketSeconds: 900,
-      points: [
-        { bucket: new Date(now - 3600000).toISOString(), averageResponseTime: 110, checks: 4, failed: 0 },
-        { bucket: new Date(now - 1800000).toISOString(), averageResponseTime: 140, checks: 4, failed: 1 },
-        { bucket: new Date(now).toISOString(), averageResponseTime: 125, checks: 2, failed: 0 },
-      ],
-    });
-  }),
+  // Response-time time series (server-side bucketed averages).
+  http.get(
+    `${API_BASE}/organizations/:organizationId/monitors/:monitorId/timeseries`,
+    ({ request, request: req }) => {
+      const denied = requireAuth(request);
+      if (denied) return denied;
+      const period = new URL(req.url).searchParams.get("period") ?? "24h";
+      const bucketSeconds = period === "1h" ? 60 : period === "24h" ? 900 : 7200;
+      const bucketCount = period === "1h" ? 8 : period === "24h" ? 12 : 16;
+      const points = Array.from({ length: bucketCount }, (_, i) => ({
+        bucket: new Date(Date.now() - (bucketCount - i) * bucketSeconds * 1000).toISOString(),
+        averageResponseTime: 110 + ((i * 37) % 90),
+        failed: i % 6 === 0 ? 1 : 0,
+        checks: 6,
+      }));
+      return HttpResponse.json({ period, bucketSeconds, points });
+    },
+  ),
 
   // ----- incidents -----
   http.get(`${API_BASE}/incident/:organizationId`, ({ request }) => {
     const denied = requireAuth(request);
     if (denied) return denied;
-    return HttpResponse.json([
-      {
-        id: incidentId,
-        monitorId,
-        title: "Primary API outage",
-        status: "OPEN",
-        startedAt: new Date().toISOString(),
-        resolvedAt: null,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        monitor: { id: monitorId, name: "Primary API", url: "https://api.acme.dev/health" },
-      },
-    ]);
+    return HttpResponse.json([incidentFixture()]);
   }),
 
   http.get(`${API_BASE}/incident/:organizationId/:incidentId`, ({ request, params }) => {
@@ -343,17 +436,35 @@ export const handlers = [
     if (params.incidentId !== incidentId) {
       return HttpResponse.json({ message: "Incident not found.", statusCode: 404 }, { status: 404 });
     }
-    // Detail response has no monitor object (matches backend behavior).
-    return HttpResponse.json({
-      id: incidentId,
-      monitorId,
-      title: "Primary API outage",
-      status: "OPEN",
-      startedAt: new Date().toISOString(),
-      resolvedAt: null,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
+    // Detail includes the monitor and acknowledgedBy (backend Prisma include).
+    return HttpResponse.json(incidentFixture());
+  }),
+
+  // Incident acknowledgment: idempotent for ACKNOWLEDGED (keeps the original
+  // acknowledger/timestamp), 409 for RESOLVED — matches backend rules.
+  http.post(`${API_BASE}/incident/:organizationId/:incidentId/acknowledge`, ({ request, params }) => {
+    const denied = requireAuth(request);
+    if (denied) return denied;
+    if (params.incidentId !== incidentId) {
+      return HttpResponse.json({ message: "Incident not found.", statusCode: 404 }, { status: 404 });
+    }
+    if (incidentState.status === "RESOLVED") {
+      return HttpResponse.json(
+        { message: "Only open incidents can be acknowledged.", statusCode: 409 },
+        { status: 409 },
+      );
+    }
+    if (incidentState.status === "ACKNOWLEDGED") {
+      return HttpResponse.json(incidentFixture());
+    }
+    incidentState = {
+      ...incidentState,
+      status: "ACKNOWLEDGED",
+      acknowledgedAt: new Date().toISOString(),
+      acknowledgedById: mockUserId,
+      acknowledgedBy: { id: mockUserId, email: "owner@test.dev" },
+    };
+    return HttpResponse.json(incidentFixture());
   }),
 
   // ----- members -----
@@ -383,4 +494,205 @@ export const handlers = [
       createdAt: new Date().toISOString(),
     });
   }),
+
+  // ----- invitations -----
+  // In-memory invitation store mirroring the backend's rules: one invitation
+  // per organization+email, PENDING/ACCEPTED/REVOKED stored statuses, EXPIRED
+  // computed for PENDING past expiresAt. The raw token is never part of any
+  // response — only its hash lives "server-side".
+  http.post(`${API_BASE}/organization/:id/invitations`, async ({ request, params }) => {
+    const denied = requireAuth(request);
+    if (denied) return denied;
+    const body = (await request.json()) as { email?: string; role?: string };
+    const email = (body.email ?? "").trim().toLowerCase();
+    const role = body.role ?? "MEMBER";
+    if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      return HttpResponse.json(
+        { message: "email must be an email", error: "Bad Request", statusCode: 400 },
+        { status: 400 },
+      );
+    }
+    if (role === "OWNER") {
+      return HttpResponse.json(
+        {
+          message: "OWNER role cannot be assigned through an invitation.",
+          statusCode: 400,
+        },
+        { status: 400 },
+      );
+    }
+    if (role !== "MEMBER" && role !== "ADMIN") {
+      return HttpResponse.json(
+        { message: "role must be one of the following values: OWNER, ADMIN, MEMBER", statusCode: 400 },
+        { status: 400 },
+      );
+    }
+    if (params.id === "member-org") {
+      // MEMBERs cannot invite at all (server would 403 on membership check).
+      return HttpResponse.json(
+        { message: "Only organization admins can perform this action.", statusCode: 403 },
+        { status: 403 },
+      );
+    }
+    if (params.id === "admin-org" && role !== "MEMBER") {
+      // ADMINs can only invite MEMBERs.
+      return HttpResponse.json(
+        { message: "Admins can only invite users with the MEMBER role.", statusCode: 403 },
+        { status: 403 },
+      );
+    }
+    const existing = invitationStore.find((i) => i.organizationId === params.id && i.email === email);
+    if (existing && existing.status === "PENDING" && new Date(existing.expiresAt) > new Date()) {
+      return HttpResponse.json(
+        { message: "An active invitation already exists for this email.", statusCode: 409 },
+        { status: 409 },
+      );
+    }
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    if (existing) {
+      existing.role = role === "ADMIN" ? "ADMIN" : "MEMBER";
+      existing.status = "PENDING";
+      existing.expiresAt = expiresAt;
+      existing.acceptedAt = null;
+      existing.revokedAt = null;
+      existing.createdAt = now.toISOString();
+      existing.invitedBy = { id: mockUserId, email: "owner@test.dev" };
+      return HttpResponse.json({
+        id: existing.id,
+        email: existing.email,
+        role: existing.role,
+        status: existing.status,
+        expiresAt: existing.expiresAt,
+        createdAt: existing.createdAt,
+      });
+    }
+    const invitationRole: "MEMBER" | "ADMIN" = role === "ADMIN" ? "ADMIN" : "MEMBER";
+    const created: MockInvitation = {
+      id: `inv-${invitationStore.length + 1}`,
+      organizationId: params.id as string,
+      email,
+      role: invitationRole,
+      status: "PENDING",
+      expiresAt,
+      acceptedAt: null,
+      revokedAt: null,
+      createdAt: now.toISOString(),
+      invitedBy: { id: mockUserId, email: "owner@test.dev" },
+    };
+    invitationStore.push(created);
+    return HttpResponse.json(
+      {
+        id: created.id,
+        email: created.email,
+        role: created.role,
+        status: created.status,
+        expiresAt: created.expiresAt,
+        createdAt: created.createdAt,
+      },
+      { status: 201 },
+    );
+  }),
+
+  http.get(`${API_BASE}/organization/:id/invitations`, ({ request, params }) => {
+    const denied = requireAuth(request);
+    if (denied) return denied;
+    if (params.id === "member-org") {
+      return HttpResponse.json(
+        { message: "Only organization admins can view invitations.", statusCode: 403 },
+        { status: 403 },
+      );
+    }
+    const now = new Date();
+    const invitations = invitationStore
+      .filter((i) => i.organizationId === params.id)
+      .map((i) => ({
+        ...i,
+        status:
+          i.status === "PENDING" && new Date(i.expiresAt) <= now ? "EXPIRED" : i.status,
+      }));
+    return HttpResponse.json({ invitations });
+  }),
+
+  http.delete(`${API_BASE}/organization/:id/invitations/:invitationId`, ({ request, params }) => {
+    const denied = requireAuth(request);
+    if (denied) return denied;
+    const invitation = invitationStore.find((i) => i.id === params.invitationId);
+    if (!invitation) {
+      return HttpResponse.json({ message: "Invitation not found.", statusCode: 404 }, { status: 404 });
+    }
+    if (params.id === "admin-org" && invitation.role !== "MEMBER") {
+      return HttpResponse.json(
+        { message: "Admins can only revoke MEMBER invitations.", statusCode: 403 },
+        { status: 403 },
+      );
+    }
+    if (invitation.status === "REVOKED") {
+      return HttpResponse.json({ id: invitation.id, status: "REVOKED" });
+    }
+    if (invitation.status === "ACCEPTED") {
+      return HttpResponse.json(
+        { message: "An accepted invitation cannot be revoked.", statusCode: 409 },
+        { status: 409 },
+      );
+    }
+    if (new Date(invitation.expiresAt) <= new Date()) {
+      return HttpResponse.json(
+        { message: "An expired invitation cannot be revoked.", statusCode: 409 },
+        { status: 409 },
+      );
+    }
+    invitation.status = "REVOKED";
+    invitation.revokedAt = new Date().toISOString();
+    return HttpResponse.json({ id: invitation.id, status: "REVOKED" });
+  }),
+
+  // Accept an invitation. The mock echoes the backend contract; a valid raw
+  // token is pre-registered via seedInvitationToken().
+  http.post(`${API_BASE}/invitations/accept`, async ({ request }) => {
+    const denied = requireAuth(request);
+    if (denied) return denied;
+    const body = (await request.json()) as { token?: string };
+    const invitation = invitationStore.find((i) => i.rawToken && i.rawToken === body.token);
+    if (!invitation) {
+      return HttpResponse.json(
+        { message: "Invitation not found or invalid.", statusCode: 404 },
+        { status: 404 },
+      );
+    }
+    if (invitation.status === "ACCEPTED") {
+      return HttpResponse.json(
+        { message: "This invitation has already been accepted.", statusCode: 409 },
+        { status: 409 },
+      );
+    }
+    if (invitation.status === "REVOKED") {
+      return HttpResponse.json(
+        { message: "This invitation has been revoked.", statusCode: 409 },
+        { status: 409 },
+      );
+    }
+    if (new Date(invitation.expiresAt) <= new Date()) {
+      return HttpResponse.json(
+        { message: "This invitation has expired.", statusCode: 409 },
+        { status: 409 },
+      );
+    }
+    // Email must match the authenticated account (mock user is owner@test.dev).
+    if (invitation.email !== "owner@test.dev") {
+      return HttpResponse.json(
+        { message: "This invitation was sent to a different email address.", statusCode: 403 },
+        { status: 403 },
+      );
+    }
+    invitation.status = "ACCEPTED";
+    invitation.acceptedAt = new Date().toISOString();
+    return HttpResponse.json({
+      message: "Invitation accepted successfully.",
+      organization: { id: invitation.organizationId, name: "Acme Corp", slug: "acme-corp" },
+      role: invitation.role,
+      acceptedAt: invitation.acceptedAt,
+    });
+  }),
 ];
+

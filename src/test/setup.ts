@@ -26,3 +26,17 @@ if (typeof window !== "undefined" && !window.matchMedia) {
     }),
   });
 }
+
+// jsdom lacks the Pointer Capture API that Radix Select's drag handling uses.
+if (typeof window !== "undefined" && !window.Element.prototype.hasPointerCapture) {
+  window.Element.prototype.hasPointerCapture = () => false;
+}
+if (typeof window !== "undefined" && !window.Element.prototype.setPointerCapture) {
+  window.Element.prototype.setPointerCapture = () => {};
+}
+if (typeof window !== "undefined" && !window.Element.prototype.releasePointerCapture) {
+  window.Element.prototype.releasePointerCapture = () => {};
+}
+if (typeof window !== "undefined" && !window.Element.prototype.scrollIntoView) {
+  window.Element.prototype.scrollIntoView = () => {};
+}

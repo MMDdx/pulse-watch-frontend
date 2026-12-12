@@ -1,11 +1,14 @@
 import { Link, useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { format, formatDistanceToNowStrict, intervalToDuration } from "date-fns";
-import { ArrowLeft, ExternalLink, Monitor } from "lucide-react";
-import { getIncident } from "../api/incidents-api";
+import { ArrowLeft, BadgeCheck, ExternalLink, Monitor } from "lucide-react";
+import { getIncident, acknowledgeIncident } from "../api/incidents-api";
 import { getMonitors } from "@/features/monitors/api/monitors-api";
 import { queryKeys } from "@/lib/query-client";
+import { apiErrorMessage } from "@/lib/api-client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import {
   PageHeader,
   LoadingState,
@@ -18,6 +21,7 @@ export default function IncidentDetailPage() {
     organizationId: string;
     incidentId: string;
   }>();
+  const queryClient = useQueryClient();
 
   const incidentQuery = useQuery({
     queryKey: queryKeys.incident(organizationId, incidentId),
@@ -25,12 +29,42 @@ export default function IncidentDetailPage() {
     enabled: organizationId !== "" && incidentId !== "",
   });
 
-  // Detail endpoint returns the incident without monitor info; resolve the
-  // monitor from the organization's monitor list for display.
+  // The detail endpoint includes the monitor; the monitors list is only a
+  // fallback for older deployments that returned the incident without it.
   const monitorsQuery = useQuery({
     queryKey: queryKeys.monitors(organizationId),
     queryFn: () => getMonitors(organizationId),
     enabled: organizationId !== "",
+  });
+
+  const acknowledgeMutation = useMutation({
+    mutationFn: () => acknowledgeIncident(organizationId, incidentId),
+    onSuccess: (incident) => {
+      toast.success("Incident acknowledged");
+      // Refresh the incident detail and list (and dashboard counters) so the
+      // acknowledged state, user and timestamp come from the server.
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.incident(organizationId, incidentId),
+      });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidents(organizationId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(organizationId) });
+      // Optimistically show the server payload while queries refetch.
+      queryClient.setQueryData(queryKeys.incident(organizationId, incidentId), incident);
+    },
+    onError: (error) => {
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      if (status === 409) {
+        // Another request acknowledged or resolved it in the meantime —
+        // refresh so the latest backend state is displayed.
+        toast.error("The incident is no longer open — refreshing its latest state");
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.incident(organizationId, incidentId),
+        });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.incidents(organizationId) });
+        return;
+      }
+      toast.error(apiErrorMessage(error));
+    },
   });
 
   if (incidentQuery.isLoading) return <LoadingState rows={4} />;
@@ -39,7 +73,9 @@ export default function IncidentDetailPage() {
   }
 
   const incident = incidentQuery.data;
-  const monitor = monitorsQuery.data?.find((m) => m.id === incident.monitorId);
+  // Prefer the monitor embedded in the incident; resolve from the list otherwise.
+  const monitor =
+    incident.monitor ?? monitorsQuery.data?.find((m) => m.id === incident.monitorId);
 
   // Length of the incident: startedAt → resolvedAt (or "ongoing").
   const durationLabel = (() => {
@@ -56,6 +92,10 @@ export default function IncidentDetailPage() {
     return nonZero.length ? nonZero.map(([v, u]) => `${v}${u}`).join(" ") : "0s";
   })();
 
+  const acknowledgedBy = incident.acknowledgedBy ?? null;
+  const isAcknowledged = incident.status === "ACKNOWLEDGED";
+  const isResolved = incident.status === "RESOLVED";
+
   return (
     <div>
       <Link
@@ -70,6 +110,15 @@ export default function IncidentDetailPage() {
       <Card>
         <CardHeader className="flex-row items-center justify-between space-y-0">
           <CardTitle className="text-sm font-semibold">Details</CardTitle>
+          {incident.status === "OPEN" && (
+            <Button
+              size="sm"
+              loading={acknowledgeMutation.isPending}
+              onClick={() => acknowledgeMutation.mutate()}
+            >
+              <BadgeCheck className="h-3.5 w-3.5" /> Acknowledge
+            </Button>
+          )}
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -117,6 +166,53 @@ export default function IncidentDetailPage() {
             </div>
           </div>
 
+          {/* Acknowledgment block — shown for ACKNOWLEDGED incidents and for
+              RESOLVED ones that were acknowledged before resolution. */}
+          {(acknowledgedBy || incident.acknowledgedAt) && (
+            <div
+              className="rounded-lg border border-warning/40 bg-warning/5 px-4 py-3"
+              data-testid="incident-acknowledgment"
+            >
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-warning">
+                Acknowledgment
+              </p>
+              <div className="mt-1 grid gap-3 sm:grid-cols-2">
+                <div>
+                  <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                    Acknowledged by
+                  </p>
+                  <p className="mt-0.5 text-sm font-medium">
+                    {acknowledgedBy?.email ?? "A member who has since been removed"}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                    Acknowledged at
+                  </p>
+                  {incident.acknowledgedAt ? (
+                    <>
+                      <p className="mt-0.5 font-mono text-sm">
+                        {format(new Date(incident.acknowledgedAt), "MMM d, yyyy HH:mm")}
+                      </p>
+                      <p className="text-[11px] text-faint-foreground">
+                        {formatDistanceToNowStrict(new Date(incident.acknowledgedAt), {
+                          addSuffix: true,
+                        })}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="mt-0.5 text-sm text-muted-foreground">—</p>
+                  )}
+                </div>
+              </div>
+              {isResolved && (
+                <p className="mt-2 text-[11px] text-muted-foreground">
+                  Acknowledgment was recorded before the incident resolved.
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="rounded-lg border border-border bg-surface-2 px-4 py-3">
             <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Affected monitor
@@ -144,8 +240,11 @@ export default function IncidentDetailPage() {
           <p className="text-xs leading-relaxed text-muted-foreground">
             Incidents are managed by the Pulsewatch monitoring worker: they open automatically
             after repeated failures (3 consecutive) and resolve on a successful recovery check.
-            The current backend exposes no manual acknowledge/resolve operations, so none are
-            offered here.
+            {isAcknowledged
+              ? " This incident is acknowledged — the team knows about it; resolution still happens automatically when the service recovers."
+              : isResolved
+                ? " This incident was resolved automatically by the monitoring worker when the service recovered."
+                : " Any organization member can acknowledge an open incident to record that it is being looked into."}
           </p>
         </CardContent>
       </Card>

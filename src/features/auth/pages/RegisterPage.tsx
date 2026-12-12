@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { apiErrorMessage } from "@/lib/api-client";
 import { useAuth } from "@/context/AuthContext";
+import { readPendingInvitationToken } from "@/features/organizations/lib/pending-invitation-token";
 
 export default function RegisterPage() {
   const { login: onLogin } = useAuth();
@@ -38,7 +39,9 @@ export default function RegisterPage() {
           password: variables.password,
         });
         onLogin(loginResponse.accessToken);
-        navigate("/app", { replace: true });
+        // A pending invitation token survives registration — go straight
+        // back to the acceptance page to complete the flow.
+        navigate(readPendingInvitationToken() ? "/accept-invitation" : "/app", { replace: true });
       } catch (error) {
         toast.error(apiErrorMessage(error));
         navigate("/login", { replace: true });
