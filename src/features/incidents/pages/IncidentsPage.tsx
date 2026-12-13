@@ -34,6 +34,13 @@ export default function IncidentsPage() {
     queryKey: queryKeys.incidents(organizationId),
     queryFn: () => getIncidents(organizationId),
     enabled: organizationId !== "",
+    // Auto-refresh every 30s so newly created and worker-resolved incidents
+    // appear without a manual reload — even when everything currently shown
+    // is RESOLVED, new incidents can open at any time. Background tabs stay
+    // silent (refetchIntervalInBackground: false). Filters and search are
+    // component state and survive refetches untouched.
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
   });
 
   const filtered = useMemo(() => {

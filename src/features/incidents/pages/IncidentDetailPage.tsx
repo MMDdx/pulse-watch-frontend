@@ -27,6 +27,17 @@ export default function IncidentDetailPage() {
     queryKey: queryKeys.incident(organizationId, incidentId),
     queryFn: () => getIncident(organizationId, incidentId),
     enabled: organizationId !== "" && incidentId !== "",
+    // Refresh every 30s while the incident is still OPEN or ACKNOWLEDGED so
+    // the worker's automatic resolution and any other member's acknowledgment
+    // appear without a manual reload. The function form re-evaluates after
+    // every refetch: once the incident is RESOLVED, polling stops. The
+    // acknowledging user and timestamp are fields of the incident payload and
+    // keep rendering after resolution.
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status === "OPEN" || status === "ACKNOWLEDGED" ? 30_000 : false;
+    },
+    refetchIntervalInBackground: false,
   });
 
   // The detail endpoint includes the monitor; the monitors list is only a

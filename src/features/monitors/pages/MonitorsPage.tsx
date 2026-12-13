@@ -10,6 +10,7 @@ import {
   resumeMonitor,
   deleteMonitor,
 } from "../api/monitors-api";
+import { autoRefreshIntervalMs } from "./MonitorDetailPage";
 import { queryKeys } from "@/lib/query-client";
 import { apiErrorMessage } from "@/lib/api-client";
 import { useOrganization } from "@/context/OrganizationContext";
@@ -53,6 +54,18 @@ export default function MonitorsPage() {
     queryKey: queryKeys.monitors(organizationId),
     queryFn: () => getMonitors(organizationId),
     enabled: organizationId !== "",
+    // Auto-refresh the list so scheduled checks, auto-pausing after repeated
+    // failures and status changes surface without a manual Refresh. Polling
+    // follows the fastest ACTIVE monitor ((intervalSeconds + 5)s, clamped to
+    // [10s, 60s]); the function form re-evaluates after every refetch, so
+    // polling stops as soon as the backend pauses the last active monitor.
+    refetchInterval: (query) => {
+      const active = (query.state.data ?? []).filter((m) => m.status === "ACTIVE");
+      if (active.length === 0) return false;
+      const fastest = Math.min(...active.map((m) => m.intervalSeconds));
+      return autoRefreshIntervalMs(fastest);
+    },
+    refetchIntervalInBackground: false,
   });
 
   const invalidateMonitors = () => {

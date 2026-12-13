@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@/context/AuthContext";
 import { getMyRole } from "@/features/organizations/api/organizations-api";
 import type { OrganizationRole } from "@/types/api";
 
@@ -45,6 +46,7 @@ interface OrganizationContextState {
 const OrganizationContext = createContext<OrganizationContextState | null>(null);
 
 export function OrganizationProvider({ children }: { children: ReactNode }) {
+  const { isAuthenticated } = useAuth();
   const [organizationId, setOrganizationId] = useState<string | null>(null);
   const [role, setRole] = useState<OrganizationRole | null>(null);
   const [roleResolved, setRoleResolved] = useState(false);
@@ -99,6 +101,20 @@ export function OrganizationProvider({ children }: { children: ReactNode }) {
       setRole("MEMBER");
     }
   }, [organizationId]);
+
+  // Session teardown resets the organization context with everything that
+  // hangs off it: no selected organization, no role, no role resolution —
+  // the next session re-resolves both from the server. AuthContext already
+  // flushed the query cache; this drops the remaining in-memory state.
+  // Runs when auth flips to false (logout, 401, or a storage-event logout
+  // in another tab) and once while the initial state is pending (null).
+  useEffect(() => {
+    if (isAuthenticated === false) {
+      setOrganizationId(null);
+      setRole(null);
+      setRoleResolved(false);
+    }
+  }, [isAuthenticated]);
 
   const value = useMemo(
     () => ({

@@ -39,6 +39,10 @@ export interface ResponseTimeChartProps {
   fallbackChecks?: MonitorCheck[];
   fallbackError?: boolean;
   period: StatsPeriod;
+  /** Monitor creation timestamp (optional): the generated bucket timeline
+   * never reaches before it — a monitor created mid-period shows no fake
+   * empty buckets for the time before it existed. */
+  monitorCreatedAt?: string;
 }
 
 /** Chart bucket row: derived from the server's bucket data; `successful` is
@@ -51,26 +55,97 @@ export interface ChartBucket {
   successful: number;
 }
 
-/** Build the chart rows from the server's bucket data. Exported for tests. */
-export function buildChartBuckets(timeseries: MonitorTimeSeriesResponse): ChartBucket[] {
-  return timeseries.points.map((point) => ({
-    time: new Date(point.bucket).getTime(),
-    responseTime: point.averageResponseTime,
-    failed: point.failed,
-    checks: point.checks,
-    successful: Math.max(0, point.checks - point.failed),
-  }));
+/**
+ * Bucket width in seconds the backend's PostgreSQL DATE_BIN aggregation uses
+ * for each period — 1h→60s, 24h→900s, 7d→7200s. The generated timeline must
+ * use exactly these sizes to align with the returned bucket boundaries.
+ */
+export const BUCKET_SECONDS: Record<StatsPeriod, number> = {
+  "1h": 60,
+  "24h": 900,
+  "7d": 7200,
+};
+
+/** Length of each period in seconds. */
+const PERIOD_SECONDS: Record<StatsPeriod, number> = {
+  "1h": 3600,
+  "24h": 86_400,
+  "7d": 604_800,
+};
+
+/** An empty bucket placeholder: no recorded checks — nothing fabricated. */
+function emptyBucket(time: number): ChartBucket {
+  return { time, responseTime: null, failed: 0, checks: 0, successful: 0 };
+}
+
+/**
+ * Build the chart rows for a timeseries response.
+ *
+ * The backend only returns a point when at least one check exists in a
+ * bucket, so `points` alone cannot distinguish "no checks ran" from other
+ * gaps. This generates the full bucket timeline the period implies (aligned
+ * to the backend's DATE_BIN boundaries — multiples of the bucket size, same
+ * as PostgreSQL aligns them), starts no earlier than the monitor's creation,
+ * and merges the real server points into it. Buckets without a server point
+ * become { checks: 0, responseTime: null } — visibly different from a bucket
+ * where checks ran and all failed (checks > 0, failed == checks). Exported
+ * for tests.
+ */
+export function buildChartBuckets(
+  timeseries: MonitorTimeSeriesResponse,
+  period: StatsPeriod,
+  monitorCreatedAt?: string,
+): ChartBucket[] {
+  const bucketMs = BUCKET_SECONDS[period] * 1000;
+  // Anchor "now" to the current bucket boundary so the timeline is a row of
+  // complete aligned buckets rather than a partial one ending mid-bucket.
+  const now = Date.now();
+  const lastBoundary = Math.floor(now / bucketMs) * bucketMs;
+  // Number of buckets the selected period spans.
+  const bucketCount = PERIOD_SECONDS[period] / BUCKET_SECONDS[period];
+  let start = lastBoundary - (bucketCount - 1) * bucketMs;
+  // Never generate buckets for a time before the monitor existed: the first
+  // bucket the monitor could have checks in is the boundary at or after its
+  // creation (a bucket overlapping creation may contain checks).
+  const createdAtMs = monitorCreatedAt ? new Date(monitorCreatedAt).getTime() : null;
+  if (createdAtMs != null && !Number.isNaN(createdAtMs)) {
+    const firstAlive = Math.ceil(createdAtMs / bucketMs) * bucketMs;
+    if (firstAlive > start) start = firstAlive;
+  }
+
+  // Generate the full aligned timeline, then merge the real server points
+  // (which only cover buckets that have checks) into it.
+  const byTime = new Map<number, ChartBucket>();
+  for (let t = start; t <= lastBoundary; t += bucketMs) {
+    byTime.set(t, emptyBucket(t));
+  }
+  for (const point of timeseries.points) {
+    const time = new Date(point.bucket).getTime();
+    byTime.set(time, {
+      time,
+      responseTime: point.averageResponseTime,
+      failed: point.failed,
+      checks: point.checks,
+      successful: Math.max(0, point.checks - point.failed),
+    });
+  }
+  return [...byTime.values()].sort((a, b) => a.time - b.time);
 }
 
 /** Tooltip lines for a hovered bucket: average response time (when
- * available) plus total / successful / failed check counts. Exported for
- * tests. */
+ * available) plus total / successful / failed check counts. An empty bucket
+ * (no recorded checks) is explicitly labeled, distinct from a bucket where
+ * every recorded check failed. Exported for tests. */
 export function bucketTooltipLines(
   value: number | null | undefined,
   failed?: number,
   checks?: number,
 ): string[] {
   const lines: string[] = [];
+  if (checks != null && checks === 0) {
+    lines.push("No checks recorded in this bucket");
+    return lines;
+  }
   if (value == null) {
     lines.push("Avg response time: no successful checks");
   } else {
@@ -89,23 +164,28 @@ export function bucketTooltipLines(
 }
 
 /**
- * Response-time chart driven by the backend's time-series endpoint. Each
- * point is a real server-computed bucket average; buckets with no data —
- * including periods where every check failed (null average) — render as real
- * gaps, never fabricated or bridged over. The tooltip always shows the
- * bucket's total / successful / failed check counts alongside the average.
- * Below the response-time chart, a compact bar chart visualizes check
- * volume from the same bucket data — successful and failed checks are
- * distinguished by color; its vertical scale is independent of the
- * response-time scale. When the endpoint is unavailable (older deployment,
- * 404), the chart clearly labels its fallback: raw recent checks, not
- * period statistics.
+ * Response-time chart driven by the backend's time-series endpoint. The
+ * bucket timeline is generated from the period (aligned to the backend's
+ * DATE_BIN boundaries) and the real server points are merged into it, so a
+ * bucket with no recorded checks is visibly present as a gap rather than
+ * being silently skipped by a line connecting its neighbors. Buckets where
+ * every check failed (null average with checks > 0) render as real gaps too,
+ * never fabricated or bridged over. The tooltip always shows the bucket's
+ * total / successful / failed check counts alongside the average — "No
+ * checks recorded" for empty buckets, "All checks in this bucket failed"
+ * for failed-only ones. Below the response-time chart, a compact bar chart
+ * visualizes check volume from the same bucket data — successful and failed
+ * checks are distinguished by color; its vertical scale is independent of
+ * the response-time scale. When the endpoint is unavailable (older
+ * deployment, 404), the chart clearly labels its fallback: raw recent
+ * checks, not period statistics.
  */
 export function ResponseTimeChart({
   timeseries,
   fallbackChecks,
   fallbackError,
   period,
+  monitorCreatedAt,
 }: ResponseTimeChartProps) {
   const { theme } = useTheme();
   const gridColor = cssVar("--color-border");
@@ -118,7 +198,7 @@ export function ResponseTimeChart({
 
   const data: Array<ChartBucket | { time: number; responseTime: number | null }> = (() => {
     if (timeseries) {
-      return buildChartBuckets(timeseries);
+      return buildChartBuckets(timeseries, period, monitorCreatedAt);
     }
     return [...(fallbackChecks ?? [])]
       .reverse()
@@ -128,7 +208,13 @@ export function ResponseTimeChart({
       }));
   })();
 
-  if (data.length === 0) {
+  // A timeseries with every bucket empty (a monitor created moments ago, or
+  // genuinely no checks) renders the no-data message instead of a row of
+  // zero-check buckets.
+  const hasAnyChecks = data.some(
+    (bucket): bucket is ChartBucket => "checks" in bucket && bucket.checks > 0,
+  );
+  if (data.length === 0 || (timeseries && !hasAnyChecks)) {
     return (
       <p className="px-5 pb-5 text-sm text-muted-foreground">
         No check data for the {PERIOD_LABELS[period]} — the chart appears once this monitor has

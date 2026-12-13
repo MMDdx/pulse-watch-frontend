@@ -93,7 +93,18 @@ Authorization (server-enforced; the UI hides what the role does not allow): OWNE
 | `VITE_API_BASE_URL` | **Required.** Base URL of the NestJS API, no trailing slash. Remote: `https://pulsewatch-wviv.onrender.com`; local backend: `http://localhost:3000`. There is no hard-coded fallback — a build without it shows a configuration screen instead of calling a wrong host. |
 | `VITE_API_TIMEOUT_MS` | Optional request timeout (default 30000). Generous because Render's free tier takes ~50s to wake a sleeping API; without it, create actions could spin forever. |
 
-Deployment: `vercel.json` contains the SPA rewrite so direct navigation and refresh on nested React Router routes work on Vercel.
+Deployment: `vercel.json` contains the SPA rewrite (direct navigation and refresh on nested React Router routes work on Vercel) plus security headers on every response:
+
+- `Referrer-Policy: no-referrer` — invitation links carry a token in the query string; the acceptance page strips it from the visible URL immediately after capture, and this header keeps it out of `Referer` on any outbound navigation in between.
+- `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY` — no MIME sniffing, no embedding.
+- `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), interest-cohort=()` — the app uses none of these capabilities.
+- Content-Security-Policy: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://pulsewatch-wviv.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests`. The single `unsafe-inline` in `style-src` is required by the UI libraries' legitimate use of inline styles (Radix/recharts positioning; Tailwind-generated styles are external files). `connect-src` allows exactly the app's own origin and the production NestJS API — no wildcards, no `unsafe-eval`, no third-party script origins.
+
+## Security posture and known limitations
+
+The frontend renders everything through React's default escaping — the code base contains no `dangerouslySetInnerHTML`, no `innerHTML` writes, no `eval`, no HTML-string rendering, and no token/credential logging. Invitation tokens are never placed in `localStorage` (sessionStorage with an in-memory fallback only) and are stripped from the URL immediately after capture; the acceptance page loads no analytics or third-party resources.
+
+The known architectural limitation, accepted for this project: the JWT is stored in `localStorage` and sent via the `Authorization` header. Any successful XSS on the page could read it. Moving to Secure HttpOnly cookies would require coordinated backend changes (cookie issuance, credentialed CORS, CSRF protection) and was deliberately out of scope; the CSP above (no `unsafe-eval`, `script-src 'self'`) reduces the XSS attack surface instead of pretending the storage choice is risk-free.
 
 ## Project layout
 
@@ -114,8 +125,26 @@ All endpoints are called exactly as the NestJS controllers define them (no globa
 
 Authentication: login returns `{ accessToken }` (JWT); the token is stored in `localStorage` and attached as a bearer header. Any 401 clears the session and redirects to `/login`. No refresh-token endpoint exists in the backend, so expiry requires re-login. Registration does **not** return a token — the register page signs in right after registering.
 
-Monitoring behavior surfaced by the UI (owned by the backend): checks run through BullMQ + Redis; incidents open automatically after 3 consecutive failures and auto-resolve on recovery; monitors pause after 6 consecutive failures with email notification; manual checks are queued (HTTP 202), the check history is polled every 3 s until a check newer than the submission timestamp appears (60 s cap) and no result is ever fabricated client-side. The response-time chart draws the server's bucketed averages with gaps — buckets with no successful checks (all-failed periods) are never bridged over, hovering a bucket always shows its total / successful / failed check counts and average, and a compact stacked bar chart below visualizes check volume per bucket (successful and failed checks distinguished, with its own vertical scale).
+Session-cache isolation: logout — manual, automatic (any 401), or a logout in another browser tab (via the `storage` event) — clears the entire TanStack Query cache and resets the organization/role/role-resolution state, so a different user signing in on the same browser never sees the previous user's organizations, monitors, members or incidents from cache; a new session always re-fetches from the API. The one deliberate exception is the pending invitation token, which lives in `sessionStorage` (not the query cache) and survives logout so the wrong-account-then-right-account invitation flow keeps working.
+
+Monitoring behavior surfaced by the UI (owned by the backend): checks run through BullMQ + Redis; incidents open automatically after 3 consecutive failures and auto-resolve on recovery; monitors pause after 6 consecutive failures with email notification; manual checks are queued (HTTP 202), the check history is polled every 3 s until a check newer than the submission timestamp appears (60 s cap) and no result is ever fabricated client-side.
+
+## Automatic refresh (HTTP polling — no WebSockets)
+
+| Page | Interval | Stops when |
+| --- | --- | --- |
+| Monitor detail (monitor, checks, stats, timeseries) | `(intervalSeconds + 5) s`, clamped to 10–60 s | monitor is PAUSED (re-evaluated after every refetch) |
+| Monitors list | fastest ACTIVE monitor's `(intervalSeconds + 5) s`, clamped to 10–60 s | no monitor is ACTIVE |
+| Incidents list | 30 s | never (new incidents can open at any time, even when all shown are RESOLVED) |
+| Incident detail | 30 s while OPEN/ACKNOWLEDGED | incident is RESOLVED |
+| Dashboard | 30 s | — |
+
+All polling uses `refetchIntervalInBackground: false`, so inactive browser tabs generate no requests. Filters and search are component state and survive refetches. This is plain HTTP polling — there are no WebSocket or SSE updates.
 
 ## Monitor detail auto-refresh
 
 While a monitor detail page is open and the monitor is **ACTIVE**, all four of its queries — monitor, check history, statistics and time series — refetch automatically so scheduled checks appear without manual refresh. The interval is `(intervalSeconds + 5) × 1000` ms, clamped between 10 and 60 seconds (e.g. a 60 s monitor polls every 65 s → clamped to 60 s; a 30 s monitor polls every 35 s). When the monitor becomes **PAUSED** (manually or by auto-pause), polling stops — no scheduled checks are being saved, so periodic requests would be waste; the monitor query re-evaluates its own status after every refetch and halts the schedule. `refetchIntervalInBackground: false` keeps inactive browser tabs from generating requests, and changing the chart period (1h / 24h / 7d) swaps to the matching time-series query key without touching the schedule. Manual checks additionally poll the check history every 3 s until the persisted check appears (a 202 response only means the job was queued — the UI never fabricates a result), then invalidate and refresh all monitor data; the polling timer is cleared on unmount and guarded against overlapping requests.
+
+## Missing time-series buckets
+
+The backend's PostgreSQL `DATE_BIN` aggregation only returns a point when a bucket contains at least one check — a bucket with zero checks simply does not exist in the response. The frontend therefore generates the full bucket timeline the selected period implies (1h → 60 s buckets, 24h → 900 s, 7d → 7200 s; boundaries aligned to the backend's `DATE_BIN` grid, never reaching before the monitor's creation) and merges the real server points into it. An empty bucket is rendered as `{ checks: 0, responseTime: null }` — no fabricated response times, never a fake "0 ms". The chart then visibly distinguishes three states: successful observations (line with points), buckets where every check failed (gap in the line, tooltip reports "All checks in this bucket failed"), and intervals with no recorded checks (gap in the line, tooltip reports "No checks recorded in this bucket"). `connectNulls` stays off, so both gap kinds break the response-time line instead of being bridged over. The check-volume bar chart below renders the same bucket data (successful/failed counts, its own scale); the raw-check fallback for older deployments is unchanged.

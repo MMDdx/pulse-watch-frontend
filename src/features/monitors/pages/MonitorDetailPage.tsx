@@ -449,6 +449,8 @@ export default function MonitorDetailPage() {
                 fallbackChecks={checksQuery.data?.data ?? []}
                 fallbackError={timeseriesQuery.isError}
                 period={statsPeriod}
+                // Bucket timeline never reaches before the monitor existed.
+                monitorCreatedAt={monitorQuery.data?.createdAt}
               />
             </>
           )}
