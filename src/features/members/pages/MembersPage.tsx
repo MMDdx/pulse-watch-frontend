@@ -28,7 +28,7 @@ function decodeSubFromToken(): string | null {
 
 export default function MembersPage() {
   const { organizationId = "" } = useParams<{ organizationId: string }>();
-  const { isAdmin, role: myRole, demoteRole } = useOrganization();
+  const { isAdmin, role: myRole, roleResolved, demoteRole } = useOrganization();
   const queryClient = useQueryClient();
   const [memberToRemove, setMemberToRemove] = useState<OrganizationMemberEntry | null>(null);
 
@@ -121,7 +121,11 @@ export default function MembersPage() {
                     </p>
                   </div>
                   <RoleBadge role={member.role} />
-                  {isAdmin && member.userId !== myUserId && (
+                  {/* Mirrors the backend guard: OWNER may remove anyone
+                   * (except themselves / the last owner — server-enforced);
+                   * ADMIN may only remove regular MEMBERs. */}
+                  {(myRole === "OWNER" || (myRole === "ADMIN" && member.role === "MEMBER")) &&
+                    member.userId !== myUserId && (
                     <Button
                       variant="ghost"
                       size="icon"
@@ -149,7 +153,7 @@ export default function MembersPage() {
           emails a join link that expires after 7 days. OWNERs may invite ADMINs and MEMBERs and
           revoke any invitation; ADMINs may only invite and revoke MEMBERs; MEMBERs cannot send
           invitations.{" "}
-          {myRole
+          {myRole && roleResolved
             ? `Your role in this organization is ${myRole}${isAdmin ? " — management actions are shown" : " — read-only access"}.`
             : "Your role in this organization is being verified."}
         </p>

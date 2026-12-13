@@ -43,7 +43,7 @@ Light and dark themes with a toggle in the header (and on the public home page).
 | `/app/:organizationId/dashboard` | Organization dashboard |
 | `/app/:organizationId/monitors[...]` | Monitor list, create, detail (timeseries chart, manual check, lifecycle) |
 | `/app/:organizationId/incidents[/:incidentId]` | Incident list and detail (acknowledgment) |
-| `/app/:organizationId/members` | Member roster + email invitation management |
+| `/app/:organizationId/members` | Member roster + email invitation management. Removal follows the backend guard: OWNER may remove anyone, ADMIN only regular MEMBERs (never other ADMINs or the OWNER); the remove button stays hidden while the role is resolving |
 
 ## Incident acknowledgment
 
@@ -59,21 +59,21 @@ Members are added **by email invitation**, not user UUID:
 4. PENDING invitations can be **revoked** (`DELETE /organization/:id/invitations/:invitationId`, with a confirmation dialog; revoking an accepted/expired invitation answers 409).
 5. EXPIRED/REVOKED invitations can be **reinvited** — the same create endpoint re-issues the record with a fresh token and expiry. An active invitation for the same email answers 409 ("An active invitation already exists for this email.").
 
-Authorization (server-enforced; the UI hides what the role does not allow): OWNER invites MEMBER/ADMIN and revokes any invitation; ADMIN invites and revokes MEMBERs only; MEMBERs see neither form nor list.
+Authorization (server-enforced; the UI hides what the role does not allow): OWNER invites MEMBER/ADMIN and revokes or reinvites any invitation; ADMIN invites, revokes and reinvites MEMBERs only — the reinvite button follows the same rule as a fresh invite (reissuing an ADMIN invitation as ADMIN would 403); MEMBERs see neither form nor list.
 
 ## Invitation acceptance
 
 `/accept-invitation` is public, but **acceptance requires a signed-in user** (backend contract: `POST /invitations/accept` is JWT-guarded):
 
-- The page reads `?token=…` once, stores it in `sessionStorage` (key `pulsewatch.pendingInvitationToken` — never `localStorage`), and immediately strips it from the URL with a replace navigation. The token is never logged or rendered.
+- The page reads `?token=…` once, stores it in `sessionStorage` (key `pulsewatch.pendingInvitationToken` — never `localStorage`), and immediately strips it from the URL with a replace navigation. The token is never logged or rendered. If sessionStorage is unavailable (blocked storage, some private modes), the token falls back to an in-memory copy for the rest of the visit.
 - Unauthenticated visitors see a "You're invited to join Pulsewatch." screen with Sign-in / Create-account links; the token survives the login/registration round trip in the same browser tab.
 - Authenticated users see "You're about to join an organization." and an **Accept Invitation** button.
 - On success the stored token is cleared, organization queries are invalidated, and the user is navigated to `/app/:organizationId/dashboard` using the organization the backend returned.
-- The backend enforces that the signed-in email matches the invited email; on `403` the page explains the mismatch and offers account switching. `409` messages differentiate already-accepted / revoked / expired / already-a-member. `404` shows an unavailable invitation; `429` shows retry guidance; `5xx` shows a retryable error and preserves the token.
+- The backend enforces that the signed-in email matches the invited email; on `403` the page explains the mismatch and offers account switching — **"Use a different account" logs out first** (a signed-in visitor would otherwise be redirected away from `/login` by the auth guard), and the pending token survives the logout in sessionStorage so login can route them back to finish acceptance. `409` messages differentiate already-accepted / revoked / expired / already-a-member. `404` shows an unavailable invitation; `429` shows retry guidance; `5xx` shows a retryable error and preserves the token.
 
 ## Role resolution
 
-`GET /organization/:id` returns `currentUserRole`. The role is re-fetched from the server every time an organization is entered or switched; the localStorage hint (`pulsewatch.roles`) is only a cache to avoid flashing hidden controls and is never the authority. Privileged controls stay hidden until the role resolves, and any `403` demotes the UI immediately. The backend is always the authority — hidden buttons are a UX nicety, not a security boundary.
+`GET /organization/:id` returns `currentUserRole`. The role is re-fetched from the server every time an organization is entered or switched; the localStorage hint (`pulsewatch.roles`) is only a cache to avoid flashing hidden controls and is never the authority. Privileged controls stay hidden until the role resolves — `isAdmin` is false while `roleResolved` is false, so a stale cached ADMIN hint can never reveal management buttons ahead of the server's answer — and any `403` demotes the UI immediately. The backend is always the authority — hidden buttons are a UX nicety, not a security boundary.
 
 ## Scripts
 
@@ -114,4 +114,4 @@ All endpoints are called exactly as the NestJS controllers define them (no globa
 
 Authentication: login returns `{ accessToken }` (JWT); the token is stored in `localStorage` and attached as a bearer header. Any 401 clears the session and redirects to `/login`. No refresh-token endpoint exists in the backend, so expiry requires re-login. Registration does **not** return a token — the register page signs in right after registering.
 
-Monitoring behavior surfaced by the UI (owned by the backend): checks run through BullMQ + Redis; incidents open automatically after 3 consecutive failures and auto-resolve on recovery; monitors pause after 6 consecutive failures with email notification; manual checks are queued (HTTP 202), the check history is polled every 3 s until a check newer than the submission timestamp appears (60 s cap) and no result is ever fabricated client-side.
+Monitoring behavior surfaced by the UI (owned by the backend): checks run through BullMQ + Redis; incidents open automatically after 3 consecutive failures and auto-resolve on recovery; monitors pause after 6 consecutive failures with email notification; manual checks are queued (HTTP 202), the check history is polled every 3 s until a check newer than the submission timestamp appears (60 s cap) and no result is ever fabricated client-side. The response-time chart draws the server's bucketed averages with gaps — buckets with no successful checks (all-failed periods) are never bridged over, and hovering a bucket reports its failed/total check counts.

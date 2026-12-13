@@ -64,6 +64,10 @@ describe("IncidentDetailPage — acknowledgment", () => {
         capturedUrl = request.url;
         expect(params.organizationId).toBe(organizationId);
         expect(params.incidentId).toBe(incidentId);
+        // Keep the shared mock state in sync so the refetch after the
+        // mutation (invalidation) also reports ACKNOWLEDGED — otherwise the
+        // race between setQueryData and the refetch makes this test flaky.
+        setIncidentStatus("ACKNOWLEDGED");
         return HttpResponse.json(
           {
             id: incidentId,

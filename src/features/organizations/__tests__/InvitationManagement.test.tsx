@@ -256,6 +256,62 @@ describe("MembersPage — invitation management", () => {
     await screen.findByText("REVOKED");
   });
 
+  it("ADMIN sees no reinvite button for expired/revoked ADMIN invitations (403 on the server)", async () => {
+    // Reinviting an ADMIN as ADMIN hits the same backend guard as inviting
+    // one: only the OWNER may issue ADMIN invitations.
+    authenticate("admin-org");
+    setRoleHint("admin-org", "ADMIN");
+    seedInvitation({
+      organizationId: "admin-org",
+      email: "expired-admin@example.com",
+      role: "ADMIN",
+      status: "PENDING",
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    seedInvitation({
+      organizationId: "admin-org",
+      email: "revoked-admin@example.com",
+      role: "ADMIN",
+      status: "REVOKED",
+    });
+    seedInvitation({
+      organizationId: "admin-org",
+      email: "expired-member@example.com",
+      role: "MEMBER",
+      status: "PENDING",
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    setup("admin-org");
+    await screen.findByText("expired-admin@example.com");
+    // MEMBER-role invitation: reinvite offered…
+    expect(
+      screen.getByRole("button", { name: /reinvite expired-member@example.com/i }),
+    ).toBeInTheDocument();
+    // …but not for ADMIN-role invitations (server would 403).
+    expect(
+      screen.queryByRole("button", { name: /reinvite expired-admin@example.com/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /reinvite revoked-admin@example.com/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("OWNER sees reinvite buttons for ADMIN invitations too", async () => {
+    authenticate(organizationId);
+    setRoleHint(organizationId, "OWNER");
+    seedInvitation({
+      email: "admin-expired@example.com",
+      role: "ADMIN",
+      status: "PENDING",
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    setup();
+    await screen.findByText("admin-expired@example.com");
+    expect(
+      screen.getByRole("button", { name: /reinvite admin-expired@example.com/i }),
+    ).toBeInTheDocument();
+  });
+
   it("shows the 403 error when an ADMIN tries to revoke an ADMIN invitation (server authority)", async () => {
     authenticate("admin-org");
     setRoleHint("admin-org", "ADMIN");

@@ -53,15 +53,28 @@ function canRevoke(role: string | null, invitation: OrganizationInvitation): boo
   return false;
 }
 
+/** Can the current user reinvite (reissue) this expired/revoked invitation?
+ * Same authority as a fresh invite: OWNER any; ADMIN only MEMBER-role
+ * invitations — the backend 403s ADMINs re-inviting ADMINs. */
+function canReinvite(role: string | null, invitation: OrganizationInvitation): boolean {
+  if (role === "OWNER") return true;
+  if (role === "ADMIN") return invitation.role === "MEMBER";
+  return false;
+}
+
 export function InvitationsSection({ organizationId }: InvitationsSectionProps) {
-  const { role, demoteRole } = useOrganization();
+  const { role, roleResolved, demoteRole } = useOrganization();
   const queryClient = useQueryClient();
   const [invitationToRevoke, setInvitationToRevoke] = useState<OrganizationInvitation | null>(null);
+
+  // Until the server confirms the role, the section stays hidden — a cached
+  // ADMIN/OWNER hint alone must not reveal management UI (issue 4).
+  const canManageInvitations = roleResolved && canViewInvitations(role);
 
   const invitationsQuery = useQuery({
     queryKey: queryKeys.invitations(organizationId),
     queryFn: () => listInvitations(organizationId),
-    enabled: organizationId !== "" && canViewInvitations(role),
+    enabled: organizationId !== "" && canManageInvitations,
   });
 
   const {
@@ -131,8 +144,9 @@ export function InvitationsSection({ organizationId }: InvitationsSectionProps) 
     },
   });
 
-  // The whole section is OWNER/ADMIN only — MEMBERs see nothing here.
-  if (!canViewInvitations(role)) return null;
+  // The whole section is OWNER/ADMIN only — MEMBERs see nothing here, and
+  // during role resolution nobody sees it either (no premature fetch).
+  if (!canManageInvitations) return null;
 
   const invitations = invitationsQuery.data ?? [];
   const roleOptions = allowedInvitationRoles(role);
@@ -217,7 +231,7 @@ export function InvitationsSection({ organizationId }: InvitationsSectionProps) 
               const revocable = canRevoke(role, invitation) && invitation.status === "PENDING";
               const reinvitable =
                 (invitation.status === "EXPIRED" || invitation.status === "REVOKED") &&
-                canViewInvitations(role);
+                canReinvite(role, invitation);
               return (
                 <div key={invitation.id} className="flex flex-wrap items-center gap-3 py-3.5">
                   <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-surface-3 text-muted-foreground">

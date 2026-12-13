@@ -6,7 +6,9 @@ import type { OrganizationRole } from "@/types/api";
 const ROLE_STORAGE_PREFIX = "pulsewatch.roles";
 
 /** Role hint cache: purely a UX speedup — the server response is always
- * authoritative and a 403 on any action demotes it immediately. */
+ * authoritative and a 403 on any action demotes it immediately. The hint is
+ * also never trusted for management UI on its own: `isAdmin` stays false until
+ * `roleResolved` confirms the server's current answer. */
 export function saveRoleHint(orgId: string, role: OrganizationRole): void {
   try {
     const all = JSON.parse(localStorage.getItem(ROLE_STORAGE_PREFIX) ?? "{}") as Record<string, string>;
@@ -103,7 +105,10 @@ export function OrganizationProvider({ children }: { children: ReactNode }) {
       organizationId,
       role,
       roleResolved,
-      isAdmin: role === "OWNER" || role === "ADMIN",
+      // Management controls appear only after the server confirms the role —
+      // a cached ADMIN hint alone must never reveal them (issue: stale
+      // localStorage hints flashing privileged UI before the 403 arrives).
+      isAdmin: roleResolved && (role === "OWNER" || role === "ADMIN"),
       selectOrganization,
       demoteRole,
     }),

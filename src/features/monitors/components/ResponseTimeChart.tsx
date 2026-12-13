@@ -41,11 +41,34 @@ export interface ResponseTimeChartProps {
 
 /**
  * Response-time chart driven by the backend's time-series endpoint. Each
- * point is a real server-computed bucket average; buckets with no data are
- * gaps (null), never fabricated. When the endpoint is unavailable (older
- * deployment, 404), the chart clearly labels its fallback: raw recent checks,
- * not period statistics.
+ * point is a real server-computed bucket average; buckets with no data —
+ * including periods where every check failed (null average) — render as real
+ * gaps, never fabricated or bridged over, and the tooltip reports how many
+ * checks failed in the hovered bucket. When the endpoint is unavailable
+ * (older deployment, 404), the chart clearly labels its fallback: raw recent
+ * checks, not period statistics.
  */
+/**
+ * Tooltip text for a hovered bucket: the average response time plus how many
+ * of the bucket's checks failed, so failed periods are visible, not just gaps.
+ * Exported for tests.
+ */
+export function responseTimeTooltipText(
+  value: number | null | undefined,
+  failed?: number,
+  checks?: number,
+): string {
+  const base = value == null ? "no successful checks" : `${Math.round(Number(value))}ms`;
+  // Only mention failures when there were any — a healthy bucket stays clean.
+  if (failed != null && failed > 0 && checks != null && checks > 0) {
+    return `${base} · ${failed}/${checks} checks failed`;
+  }
+  if (failed != null && failed > 0) {
+    return `${base} · ${failed} failed`;
+  }
+  return base;
+}
+
 export function ResponseTimeChart({
   timeseries,
   fallbackChecks,
@@ -64,6 +87,9 @@ export function ResponseTimeChart({
       return timeseries.points.map((point) => ({
         time: new Date(point.bucket).getTime(),
         responseTime: point.averageResponseTime,
+        // Carried into the tooltip so failed periods are visible, not just gaps.
+        failed: point.failed,
+        checks: point.checks,
       }));
     }
     return [...(fallbackChecks ?? [])]
@@ -121,12 +147,18 @@ export function ResponseTimeChart({
                 fontSize: 12,
               }}
               labelFormatter={(label) => format(new Date(Number(label)), "MMM d, HH:mm:ss")}
-              formatter={(value) =>
-                [
-                  value == null ? "no successful checks" : `${Math.round(Number(value))}ms`,
+              formatter={(value, _name, entry) => {
+                const payload = (entry as { payload?: { failed?: number; checks?: number } })
+                  ?.payload;
+                // Recharts types the value as ValueType (string | number);
+                // the chart's own data only ever puts number | null there.
+                const numeric =
+                  typeof value === "number" ? value : value == null ? null : Number(value);
+                return [
+                  responseTimeTooltipText(numeric, payload?.failed, payload?.checks),
                   "Avg response time",
-                ] as [string, string]
-              }
+                ] as [string, string];
+              }}
             />
             <Area
               type="monotone"
@@ -134,7 +166,9 @@ export function ResponseTimeChart({
               stroke={primaryColor}
               strokeWidth={1.8}
               fill="url(#responseFill)"
-              connectNulls
+              // Buckets with only failed checks have null responseTime; connecting
+              // them would visually hide those outage periods — keep the gaps.
+              connectNulls={false}
               dot={false}
               isAnimationActive={false}
             />

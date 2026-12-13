@@ -57,7 +57,7 @@ function classifyAcceptanceError(error: unknown): {
 }
 
 export default function AcceptInvitationPage() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, logout } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -195,9 +195,20 @@ export default function AcceptInvitationPage() {
         )}
         <div className="flex flex-col gap-2">
           {error.kind === "mismatch" && (
-            <Link to="/login">
-              <Button variant="outline" size="sm">Use a different account</Button>
-            </Link>
+            // The visitor is still authenticated, so /login is wrapped by
+            // RedirectIfAuthed and would bounce them to /app. Log out first,
+            // then navigate — the pending token lives in sessionStorage and
+            // survives, so login can route them back to finish acceptance.
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                logout();
+                navigate("/login");
+              }}
+            >
+              Use a different account
+            </Button>
           )}
           <Link to="/">
             <Button variant="outline" size="sm">Back to Pulsewatch</Button>

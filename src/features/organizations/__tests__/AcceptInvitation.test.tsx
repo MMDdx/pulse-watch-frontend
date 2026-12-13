@@ -186,10 +186,28 @@ describe("authenticated acceptance", () => {
     expect(
       screen.getByText(/sent to a different email address/i),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /use a different account/i })).toHaveAttribute(
-      "href",
-      "/login",
-    );
+    expect(
+      screen.getByRole("button", { name: /use a different account/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("'Use a different account' logs out before navigating, so /login is reachable", async () => {
+    authenticate();
+    seedInvitation({ email: "someone-else@example.com", rawToken: "mismatch-token" });
+    const user = userEvent.setup();
+    renderAt("/accept-invitation?token=mismatch-token");
+    await user.click(await screen.findByRole("button", { name: /accept invitation/i }));
+    await screen.findByText(/wrong account/i);
+    // Still authenticated at this point (the mismatch is a 403, not a 401).
+    expect(localStorage.getItem("pulsewatch.token")).not.toBeNull();
+    // RedirectIfAuthed would bounce an authed user from /login to /app; the
+    // button must clear the session first.
+    await user.click(screen.getByRole("button", { name: /use a different account/i }));
+    expect(await screen.findByTestId("login-page")).toBeInTheDocument();
+    expect(localStorage.getItem("pulsewatch.token")).toBeNull();
+    // The pending invitation token survives the logout in sessionStorage,
+    // so login can route the visitor back to finish acceptance.
+    expect(readPendingInvitationToken()).toBe("mismatch-token");
   });
 
   it("shows unavailable for an unknown token (404)", async () => {
