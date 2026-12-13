@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -51,6 +51,17 @@ const MANUAL_CHECK_POLL_INTERVAL_MS = 3_000;
 /** Give up silently after this long and just refresh once. */
 const MANUAL_CHECK_POLL_TIMEOUT_MS = 60_000;
 
+/**
+ * Auto-refresh policy for the detail page: poll roughly one check interval
+ * after the latest possible scheduled check, clamped to a sane range.
+ * The floor keeps fast monitors (interval 10-20s) from hammering the API;
+ * the cap keeps slow monitors from looking frozen.
+ */
+export function autoRefreshIntervalMs(intervalSeconds: number | null | undefined): number {
+  const seconds = typeof intervalSeconds === "number" && intervalSeconds > 0 ? intervalSeconds : 60;
+  return Math.min(60_000, Math.max(10_000, (seconds + 5) * 1000));
+}
+
 export default function MonitorDetailPage() {
   const { organizationId = "", monitorId = "" } = useParams<{
     organizationId: string;
@@ -68,23 +79,52 @@ export default function MonitorDetailPage() {
   /** Timestamp captured immediately before a manual check is submitted;
    * used as the polling finish condition. */
   const manualCheckSubmittedAtRef = useRef<number | null>(null);
+  /** Handle of the active manual-check polling timer (see
+   * pollForManualCheckResult); cleared on unmount so no timer outlives the page. */
+  const manualCheckPollRef = useRef<number | null>(null);
+  /** True while a polling fetch is in flight — prevents overlapping requests
+   * when the interval fires faster than the server answers. */
+  const manualCheckPollInFlightRef = useRef(false);
 
   const monitorQuery = useQuery({
     queryKey: queryKeys.monitor(organizationId, monitorId),
     queryFn: () => getMonitor(organizationId, monitorId),
     enabled: organizationId !== "" && monitorId !== "",
+    // Periodically refresh the monitor itself so scheduled status changes
+    // (auto-pause at 6 consecutive failures, later resume) surface without a
+    // manual refresh. The function form re-evaluates after every refetch:
+    // polling stops as soon as the monitor is no longer ACTIVE.
+    refetchInterval: (query) => {
+      const monitor = query.state.data;
+      if (!monitor || monitor.status !== "ACTIVE") return false;
+      return autoRefreshIntervalMs(monitor.intervalSeconds);
+    },
+    refetchIntervalInBackground: false,
   });
+
+  /** Auto-refresh interval for the other detail-page queries, or false to
+   * stop polling (monitor not loaded yet or PAUSED — no scheduled checks
+   * will be saved, so periodic requests would be pure waste). */
+  const autoRefresh = (() => {
+    const monitor = monitorQuery.data;
+    if (!monitor || monitor.status !== "ACTIVE") return false as const;
+    return autoRefreshIntervalMs(monitor.intervalSeconds);
+  })();
 
   const checksQuery = useQuery({
     queryKey: queryKeys.monitorChecks(organizationId, monitorId, checksPage, CHECKS_LIMIT),
     queryFn: () => getChecks(organizationId, monitorId, { page: checksPage, limit: CHECKS_LIMIT }),
     enabled: organizationId !== "" && monitorId !== "",
+    refetchInterval: autoRefresh,
+    refetchIntervalInBackground: false,
   });
 
   const statsQuery = useQuery({
     queryKey: queryKeys.monitorStats(organizationId, monitorId, statsPeriod),
     queryFn: () => getMonitorStats(organizationId, monitorId, statsPeriod),
     enabled: organizationId !== "" && monitorId !== "",
+    refetchInterval: autoRefresh,
+    refetchIntervalInBackground: false,
   });
 
   // Server-bucketed response-time series for the selected period. Older
@@ -94,6 +134,8 @@ export default function MonitorDetailPage() {
     queryKey: queryKeys.monitorTimeseries(organizationId, monitorId, statsPeriod),
     queryFn: () => getMonitorTimeseries(organizationId, monitorId, statsPeriod),
     enabled: organizationId !== "" && monitorId !== "",
+    refetchInterval: autoRefresh,
+    refetchIntervalInBackground: false,
     retry: (failureCount, error) => {
       const status = (error as { response?: { status?: number } })?.response?.status;
       if (status === 404) return false;
@@ -160,6 +202,8 @@ export default function MonitorDetailPage() {
    * newer than the submitted timestamp appears (or the timeout elapses),
    * then refresh monitor details and statistics. No result is ever
    * fabricated client-side — only real stored checks end the polling.
+   * The timer is tracked in manualCheckPollRef and cleared on unmount;
+   * an in-flight guard prevents overlapping fetches.
    */
   const pollForManualCheckResult = () => {
     const submittedAt = manualCheckSubmittedAtRef.current;
@@ -172,10 +216,13 @@ export default function MonitorDetailPage() {
     const timer = window.setInterval(() => {
       if (Date.now() - startedAt > MANUAL_CHECK_POLL_TIMEOUT_MS) {
         window.clearInterval(timer);
+        manualCheckPollRef.current = null;
         setManualCheckPending(false);
         invalidateMonitor();
         return;
       }
+      if (manualCheckPollInFlightRef.current) return; // skip overlapping tick
+      manualCheckPollInFlightRef.current = true;
       void queryClient
         .fetchQuery({
           queryKey: queryKeys.monitorChecks(organizationId, monitorId, 1, CHECKS_LIMIT),
@@ -188,15 +235,34 @@ export default function MonitorDetailPage() {
           );
           if (hasNewCheck) {
             window.clearInterval(timer);
+            manualCheckPollRef.current = null;
             setManualCheckPending(false);
             invalidateMonitor();
           }
         })
         .catch(() => {
           /* transient fetch error: keep polling until the timeout */
+        })
+        .finally(() => {
+          manualCheckPollInFlightRef.current = false;
         });
     }, MANUAL_CHECK_POLL_INTERVAL_MS);
+    // Track the active timer so the unmount effect can clear it.
+    manualCheckPollRef.current = timer;
   };
+
+  // Cleanup: never leave a polling timer running after the page unmounts
+  // (React Query observers tear down with the component, but this interval
+  // is plain window state).
+  useEffect(
+    () => () => {
+      if (manualCheckPollRef.current != null) {
+        window.clearInterval(manualCheckPollRef.current);
+        manualCheckPollRef.current = null;
+      }
+    },
+    [],
+  );
 
   const deleteMutation = useMutation({
     mutationFn: () => deleteMonitor(organizationId, monitorId),

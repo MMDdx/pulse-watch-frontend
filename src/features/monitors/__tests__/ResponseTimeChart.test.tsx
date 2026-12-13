@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { screen } from "@testing-library/react";
-import { ResponseTimeChart, responseTimeTooltipText } from "@/features/monitors/components/ResponseTimeChart";
+import {
+  ResponseTimeChart,
+  buildChartBuckets,
+  bucketTooltipLines,
+} from "@/features/monitors/components/ResponseTimeChart";
 import { renderWithProviders } from "@/test/test-utils";
 import {
   readPendingInvitationToken,
@@ -15,7 +19,7 @@ const baseTimeseries: MonitorTimeSeriesResponse = {
   points: [
     { bucket: "2026-12-11T10:00:00Z", averageResponseTime: 120, failed: 0, checks: 3 },
     { bucket: "2026-12-11T11:00:00Z", averageResponseTime: null, failed: 3, checks: 3 },
-    { bucket: "2026-12-11T12:00:00Z", averageResponseTime: 130, failed: 0, checks: 3 },
+    { bucket: "2026-12-11T12:00:00Z", averageResponseTime: 130, failed: 1, checks: 4 },
   ],
 };
 
@@ -30,8 +34,8 @@ if (typeof globalThis.ResizeObserver === "undefined") {
 }
 
 // ResponsiveContainer measures 0×0 in jsdom and renders nothing; recharts
-// charts also accept explicit width/height props. Inject them so the Area
-// path can be inspected.
+// charts also accept explicit width/height props. Inject them so the paths
+// and bars can be inspected.
 vi.mock("recharts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("recharts")>();
   const { cloneElement, isValidElement } = await import("react");
@@ -75,16 +79,55 @@ describe("ResponseTimeChart", () => {
     expect(moveCount).toBeGreaterThanOrEqual(2);
   });
 
-  it("tooltip text surfaces failure counts for failed buckets", () => {
-    // All-failed bucket: null average + 3/3 failures.
-    expect(responseTimeTooltipText(null, 3, 3)).toBe("no successful checks · 3/3 checks failed");
-    // Mixed bucket: real average + some failures.
-    expect(responseTimeTooltipText(120, 1, 3)).toBe("120ms · 1/3 checks failed");
-    // Healthy bucket: no failure suffix.
-    expect(responseTimeTooltipText(120, 0, 3)).toBe("120ms");
-    // Unknown counts (older backend): plain value.
-    expect(responseTimeTooltipText(120)).toBe("120ms");
-    expect(responseTimeTooltipText(null)).toBe("no successful checks");
+  it("renders a stacked check-volume bar chart below the response-time chart", () => {
+    const { container } = renderWithProviders(
+      <ResponseTimeChart timeseries={baseTimeseries} period="24h" />,
+    );
+    // Successful and failed bars from the same bucket data, stacked.
+    const bars = container.querySelectorAll(".recharts-bar-rectangle");
+    expect(bars.length).toBeGreaterThan(0);
+    // The volume section is present with its own header.
+    expect(screen.getByText(/check volume per bucket/i)).toBeInTheDocument();
+  });
+
+  it("computes successful counts per bucket from the server data", () => {
+    const buckets = buildChartBuckets(baseTimeseries);
+    expect(buckets).toEqual([
+      { time: expect.any(Number), responseTime: 120, failed: 0, checks: 3, successful: 3 },
+      { time: expect.any(Number), responseTime: null, failed: 3, checks: 3, successful: 0 },
+      { time: expect.any(Number), responseTime: 130, failed: 1, checks: 4, successful: 3 },
+    ]);
+  });
+
+  it("tooltip lines always include totals, successful, failed, and average", () => {
+    // Successful-only bucket: average present, zero failures.
+    expect(bucketTooltipLines(120, 0, 3)).toEqual([
+      "Avg response time: 120ms",
+      "Total checks: 3",
+      "Successful: 3",
+      "Failed: 0",
+    ]);
+    // Mixed bucket.
+    expect(bucketTooltipLines(130, 1, 4)).toEqual([
+      "Avg response time: 130ms",
+      "Total checks: 4",
+      "Successful: 3",
+      "Failed: 1",
+    ]);
+    // All-failed bucket: no average, explicit full-failure note.
+    expect(bucketTooltipLines(null, 3, 3)).toEqual([
+      "Avg response time: no successful checks",
+      "Total checks: 3",
+      "Successful: 0",
+      "Failed: 3",
+      "All checks in this bucket failed",
+    ]);
+  });
+
+  it("omits counts when the backend did not supply them (fallback mode)", () => {
+    // Older deployments / fallback checks carry no failed/checks fields.
+    expect(bucketTooltipLines(120)).toEqual(["Avg response time: 120ms"]);
+    expect(bucketTooltipLines(null)).toEqual(["Avg response time: no successful checks"]);
   });
 });
 

@@ -121,10 +121,14 @@ export default function MembersPage() {
                     </p>
                   </div>
                   <RoleBadge role={member.role} />
-                  {/* Mirrors the backend guard: OWNER may remove anyone
-                   * (except themselves / the last owner — server-enforced);
-                   * ADMIN may only remove regular MEMBERs. */}
-                  {(myRole === "OWNER" || (myRole === "ADMIN" && member.role === "MEMBER")) &&
+                  {/* Mirrors the backend guard and requires the server-confirmed
+                   * role: OWNER may remove anyone (except themselves / the last
+                   * owner — server-enforced); ADMIN may only remove regular
+                   * MEMBERs. roleResolved gates a stale cached OWNER/ADMIN
+                   * localStorage hint from flashing privileged buttons before
+                   * the backend confirms the current role. */}
+                  {roleResolved &&
+                    (myRole === "OWNER" || (myRole === "ADMIN" && member.role === "MEMBER")) &&
                     member.userId !== myUserId && (
                     <Button
                       variant="ghost"

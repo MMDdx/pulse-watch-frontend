@@ -2,6 +2,8 @@ import {
   ResponsiveContainer,
   AreaChart,
   Area,
+  BarChart,
+  Bar,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -39,36 +41,66 @@ export interface ResponseTimeChartProps {
   period: StatsPeriod;
 }
 
+/** Chart bucket row: derived from the server's bucket data; `successful` is
+ * computed so the tooltip can show total / successful / failed volumes. */
+export interface ChartBucket {
+  time: number;
+  responseTime: number | null;
+  failed: number;
+  checks: number;
+  successful: number;
+}
+
+/** Build the chart rows from the server's bucket data. Exported for tests. */
+export function buildChartBuckets(timeseries: MonitorTimeSeriesResponse): ChartBucket[] {
+  return timeseries.points.map((point) => ({
+    time: new Date(point.bucket).getTime(),
+    responseTime: point.averageResponseTime,
+    failed: point.failed,
+    checks: point.checks,
+    successful: Math.max(0, point.checks - point.failed),
+  }));
+}
+
+/** Tooltip lines for a hovered bucket: average response time (when
+ * available) plus total / successful / failed check counts. Exported for
+ * tests. */
+export function bucketTooltipLines(
+  value: number | null | undefined,
+  failed?: number,
+  checks?: number,
+): string[] {
+  const lines: string[] = [];
+  if (value == null) {
+    lines.push("Avg response time: no successful checks");
+  } else {
+    lines.push(`Avg response time: ${Math.round(Number(value))}ms`);
+  }
+  if (checks != null) {
+    lines.push(`Total checks: ${checks}`);
+    const failedCount = failed ?? 0;
+    lines.push(`Successful: ${checks - failedCount}`);
+    lines.push(`Failed: ${failedCount}`);
+    if (failedCount === checks && checks > 0) {
+      lines.push("All checks in this bucket failed");
+    }
+  }
+  return lines;
+}
+
 /**
  * Response-time chart driven by the backend's time-series endpoint. Each
  * point is a real server-computed bucket average; buckets with no data —
  * including periods where every check failed (null average) — render as real
- * gaps, never fabricated or bridged over, and the tooltip reports how many
- * checks failed in the hovered bucket. When the endpoint is unavailable
- * (older deployment, 404), the chart clearly labels its fallback: raw recent
- * checks, not period statistics.
+ * gaps, never fabricated or bridged over. The tooltip always shows the
+ * bucket's total / successful / failed check counts alongside the average.
+ * Below the response-time chart, a compact bar chart visualizes check
+ * volume from the same bucket data — successful and failed checks are
+ * distinguished by color; its vertical scale is independent of the
+ * response-time scale. When the endpoint is unavailable (older deployment,
+ * 404), the chart clearly labels its fallback: raw recent checks, not
+ * period statistics.
  */
-/**
- * Tooltip text for a hovered bucket: the average response time plus how many
- * of the bucket's checks failed, so failed periods are visible, not just gaps.
- * Exported for tests.
- */
-export function responseTimeTooltipText(
-  value: number | null | undefined,
-  failed?: number,
-  checks?: number,
-): string {
-  const base = value == null ? "no successful checks" : `${Math.round(Number(value))}ms`;
-  // Only mention failures when there were any — a healthy bucket stays clean.
-  if (failed != null && failed > 0 && checks != null && checks > 0) {
-    return `${base} · ${failed}/${checks} checks failed`;
-  }
-  if (failed != null && failed > 0) {
-    return `${base} · ${failed} failed`;
-  }
-  return base;
-}
-
 export function ResponseTimeChart({
   timeseries,
   fallbackChecks,
@@ -79,18 +111,14 @@ export function ResponseTimeChart({
   const gridColor = cssVar("--color-border");
   const labelColor = cssVar("--color-muted-foreground");
   const primaryColor = cssVar("--color-primary");
+  const successColor = cssVar("--color-success");
+  const failureColor = cssVar("--color-destructive");
   const tooltipBg = cssVar("--color-surface-2");
   const tooltipBorder = cssVar("--color-border-strong");
 
-  const data = (() => {
+  const data: Array<ChartBucket | { time: number; responseTime: number | null }> = (() => {
     if (timeseries) {
-      return timeseries.points.map((point) => ({
-        time: new Date(point.bucket).getTime(),
-        responseTime: point.averageResponseTime,
-        // Carried into the tooltip so failed periods are visible, not just gaps.
-        failed: point.failed,
-        checks: point.checks,
-      }));
+      return buildChartBuckets(timeseries);
     }
     return [...(fallbackChecks ?? [])]
       .reverse()
@@ -154,10 +182,9 @@ export function ResponseTimeChart({
                 // the chart's own data only ever puts number | null there.
                 const numeric =
                   typeof value === "number" ? value : value == null ? null : Number(value);
-                return [
-                  responseTimeTooltipText(numeric, payload?.failed, payload?.checks),
-                  "Avg response time",
-                ] as [string, string];
+                return bucketTooltipLines(numeric, payload?.failed, payload?.checks).map(
+                  (line, index) => [line, index === 0 ? "Response time" : ""] as [string, string],
+                ) as [string, string][];
               }}
             />
             <Area
@@ -175,6 +202,66 @@ export function ResponseTimeChart({
           </AreaChart>
         </ResponsiveContainer>
       </div>
+      {timeseries && (
+        <div className="h-20 w-full border-t border-border/60 px-2 pb-2 sm:px-4">
+          <p className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Check volume per bucket
+          </p>
+          <ResponsiveContainer width="100%" height="85%">
+            <BarChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+              <CartesianGrid stroke={gridColor} strokeDasharray="3 3" vertical={false} />
+              <XAxis
+                dataKey="time"
+                type="number"
+                scale="time"
+                domain={["dataMin", "dataMax"]}
+                tickFormatter={(value: number) => format(new Date(value), TICK_FORMATS[period])}
+                tick={{ fill: labelColor, fontSize: 10 }}
+                stroke={gridColor}
+                tickLine={false}
+              />
+              <YAxis
+                width={42}
+                allowDecimals={false}
+                tick={{ fill: labelColor, fontSize: 10 }}
+                stroke={gridColor}
+                tickLine={false}
+              />
+              <Tooltip
+                key={theme}
+                cursor={{ fill: "rgba(128,128,128,0.15)" }}
+                contentStyle={{
+                  background: tooltipBg,
+                  border: `1px solid ${tooltipBorder}`,
+                  borderRadius: 8,
+                  fontSize: 12,
+                }}
+                labelFormatter={(label) => format(new Date(Number(label)), "MMM d, HH:mm:ss")}
+                formatter={(value, name, entry) => {
+                  const payload = (entry as { payload?: ChartBucket })?.payload;
+                  const checks = payload?.checks ?? 0;
+                  const label = name === "failed" ? "Failed" : "Successful";
+                  return [`${value ?? 0} of ${checks} checks`, label] as [string, string];
+                }}
+              />
+              <Bar
+                dataKey="successful"
+                stackId="volume"
+                name="Successful"
+                fill={successColor}
+                isAnimationActive={false}
+              />
+              <Bar
+                dataKey="failed"
+                stackId="volume"
+                name="Failed"
+                fill={failureColor}
+                isAnimationActive={false}
+              />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      )}
       {!timeseries && (
         <p className="border-t border-border px-5 py-2 text-[11px] text-faint-foreground">
           {fallbackError
