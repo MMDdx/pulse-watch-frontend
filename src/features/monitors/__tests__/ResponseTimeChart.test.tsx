@@ -12,7 +12,7 @@ import {
   storePendingInvitationToken,
   clearPendingInvitationToken,
 } from "@/features/organizations/lib/pending-invitation-token";
-import type { MonitorTimeSeriesResponse, StatsPeriod } from "@/types/api";
+import type { MonitorTimeSeriesResponse, StatsPeriod, MonitorCheck } from "@/types/api";
 
 /** jsdom lacks ResizeObserver, which ResponsiveContainer needs to size itself. */
 class ResizeObserverStub {
@@ -262,6 +262,104 @@ describe("ResponseTimeChart rendering", () => {
       <ResponseTimeChart timeseries={{ period: "24h", bucketSeconds: 900, points: [] }} period="24h" />,
     );
     expect(screen.getByText(/no check data for the last 24 hours/i)).toBeInTheDocument();
+  });
+
+  it("does not crash when the timeseries request is still pending (undefined)", () => {
+    // Loading state: no timeseries yet, no fallback checks either.
+    const { container } = renderWithProviders(<ResponseTimeChart timeseries={undefined} period="24h" />);
+    expect(container.textContent).not.toBeNull();
+    // The no-data message is shown rather than a crash or a fabricated chart.
+    expect(screen.getByText(/no check data/i)).toBeInTheDocument();
+  });
+
+  it("renders raw checks through the fallback path when the timeseries is missing", () => {
+    // Older deployments without the timeseries endpoint: raw check records
+    // (most recent first) render as individual points on a time axis.
+    const checks: MonitorCheck[] = [
+      {
+        id: "chk-1",
+        monitorId: "mon-1",
+        status: "SUCCESS",
+        statusCode: 200,
+        responseTime: 110,
+        errorMessage: null,
+        checkedAt: new Date(Date.now() - 60_000).toISOString(),
+      },
+      {
+        id: "chk-2",
+        monitorId: "mon-1",
+        status: "FAILURE",
+        statusCode: 503,
+        responseTime: 140,
+        errorMessage: "upstream error",
+        checkedAt: new Date(Date.now() - 120_000).toISOString(),
+      },
+    ];
+    const { container } = renderWithProviders(
+      <ResponseTimeChart
+        timeseries={undefined}
+        fallbackChecks={checks}
+        period="24h"
+        fallbackError={false}
+      />,
+    );
+    expect(screen.queryByText(/no check data/i)).not.toBeInTheDocument();
+    // The fallback points feed the same area chart.
+    expect(container.querySelector(".recharts-area-curve")).not.toBeNull();
+    // Fallback mode has no server buckets, so the check-volume bar chart is
+    // absent (no per-bucket counts to stack).
+    expect(container.querySelectorAll(".recharts-bar-rectangle").length).toBe(0);
+  });
+
+  it("shows the fallback error message when the timeseries request failed", () => {
+    // fallbackError=true with one raw check available: the chart still draws
+    // the fallback points, and the footnote surfaces the endpoint failure
+    // instead of presenting the fallback as a normal deployment mode.
+    const checks: MonitorCheck[] = [
+      {
+        id: "chk-1",
+        monitorId: "mon-1",
+        status: "SUCCESS",
+        statusCode: 200,
+        responseTime: 110,
+        errorMessage: null,
+        checkedAt: new Date(Date.now() - 60_000).toISOString(),
+      },
+    ];
+    renderWithProviders(
+      <ResponseTimeChart
+        timeseries={undefined}
+        fallbackChecks={checks}
+        period="24h"
+        fallbackError={true}
+      />,
+    );
+    expect(screen.getByText(/time-series endpoint unavailable/i)).toBeInTheDocument();
+  });
+
+  it("labels the fallback mode as individual checks, not period statistics", () => {
+    const checks: MonitorCheck[] = [
+      {
+        id: "chk-1",
+        monitorId: "mon-1",
+        status: "SUCCESS",
+        statusCode: 200,
+        responseTime: 110,
+        errorMessage: null,
+        checkedAt: new Date(Date.now() - 60_000).toISOString(),
+      },
+    ];
+    renderWithProviders(
+      <ResponseTimeChart
+        timeseries={undefined}
+        fallbackChecks={checks}
+        period="24h"
+        fallbackError={false}
+      />,
+    );
+    expect(
+      screen.getByText(/latest individual checks \(no time-series endpoint/i),
+    ).toBeInTheDocument();
   });
 
   it("renders a chart with a gap when only the newest bucket has checks", () => {

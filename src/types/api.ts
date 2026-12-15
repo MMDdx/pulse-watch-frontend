@@ -96,6 +96,12 @@ export interface MonitorTimeSeriesPoint {
   checks: number;
 }
 
+/**
+ * Alias so tests and other modules can import the point type under the
+ * shorter name the API contract uses; one interface, no duplicates.
+ */
+export type TimeseriesPoint = MonitorTimeSeriesPoint;
+
 export interface MonitorTimeSeriesResponse {
   period: StatsPeriod;
   bucketSeconds: number;
