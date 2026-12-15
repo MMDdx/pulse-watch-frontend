@@ -93,18 +93,25 @@ Authorization (server-enforced; the UI hides what the role does not allow): OWNE
 | `VITE_API_BASE_URL` | **Required.** Base URL of the NestJS API, no trailing slash. Remote: `https://pulsewatch-wviv.onrender.com`; local backend: `http://localhost:3000`. There is no hard-coded fallback — a build without it shows a configuration screen instead of calling a wrong host. |
 | `VITE_API_TIMEOUT_MS` | Optional request timeout (default 30000). Generous because Render's free tier takes ~50s to wake a sleeping API; without it, create actions could spin forever. |
 
-Deployment: `vercel.json` contains the SPA rewrite (direct navigation and refresh on nested React Router routes work on Vercel) plus security headers on every response:
+Deployment: `vercel.json` contains the SPA rewrite (direct navigation and refresh on nested React Router routes work on Vercel) plus these headers on every response (enforced, not report-only):
 
-- `Referrer-Policy: no-referrer` — invitation links carry a token in the query string; the acceptance page strips it from the visible URL immediately after capture, and this header keeps it out of `Referer` on any outbound navigation in between.
+- `Referrer-Policy: no-referrer` — invitation links carry a token in the query string; the acceptance page strips it from the visible URL immediately after capture, and this header keeps the token out of the `Referer` header on any outbound navigation in between. Nothing in the app reads `Referer`, so stripping it has no functional impact.
 - `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY` — no MIME sniffing, no embedding.
 - `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), interest-cohort=()` — the app uses none of these capabilities.
-- Content-Security-Policy: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://pulsewatch-wviv.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests`. The single `unsafe-inline` in `style-src` is required by the UI libraries' legitimate use of inline styles (Radix/recharts positioning; Tailwind-generated styles are external files). `connect-src` allows exactly the app's own origin and the production NestJS API — no wildcards, no `unsafe-eval`, no third-party script origins.
+- `Content-Security-Policy`: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' https://pulsewatch-wviv.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests`.
+
+CSP details, verified against the production bundle in a headless browser (the app rendered with zero violations under this exact policy; the one `frame-ancestors` console warning seen there was an artifact of meta-tag delivery and does not apply to the header Vercel sends):
+
+- `script-src 'self'` — all scripts are the app's own bundled assets; no inline scripts, no `unsafe-eval`, no third-party script origins.
+- `style-src 'self' 'unsafe-inline'` — the `unsafe-inline` keyword is required, not convenience: sonner injects its toast stylesheet and recharts injects animation keyframes as runtime `<style>` elements, and the UI libraries write inline `style` attributes for positioning (Radix popper, recharts sizing). Serving the page with `style-src 'self'` alone produced blocked-inline-style violations with content-dependent hashes (they change per load, so hash/nonce alternatives are not viable without refactoring those libraries). `script-src` has no such exception.
+- `img-src 'self'` — the bundle contains no `data:` image URIs; icons are inline SVG and the favicon is a same-origin file.
+- `connect-src 'self' https://pulsewatch-wviv.onrender.com` — exactly the app's own origin and the production NestJS API; no wildcards. If the API origin changes, this list must change with it.
 
 ## Security posture and known limitations
 
 The frontend renders everything through React's default escaping — the code base contains no `dangerouslySetInnerHTML`, no `innerHTML` writes, no `eval`, no HTML-string rendering, and no token/credential logging. Invitation tokens are never placed in `localStorage` (sessionStorage with an in-memory fallback only) and are stripped from the URL immediately after capture; the acceptance page loads no analytics or third-party resources.
 
-The known architectural limitation, accepted for this project: the JWT is stored in `localStorage` and sent via the `Authorization` header. Any successful XSS on the page could read it. Moving to Secure HttpOnly cookies would require coordinated backend changes (cookie issuance, credentialed CORS, CSRF protection) and was deliberately out of scope; the CSP above (no `unsafe-eval`, `script-src 'self'`) reduces the XSS attack surface instead of pretending the storage choice is risk-free.
+The known architectural limitation, accepted for this project: the JWT is stored in `localStorage` and sent via the `Authorization` header. Any successful XSS on the page could read it. Moving to Secure HttpOnly cookies would require coordinated backend changes (cookie issuance, credentialed CORS, CSRF protection) and was deliberately out of scope; the CSP above (no `unsafe-eval`, `script-src 'self'`) reduces the XSS attack surface but is not a guarantee — `style-src 'unsafe-inline'` in particular remains a potential injection channel, so this document does not claim the frontend is fully XSS-proof.
 
 ## Project layout
 

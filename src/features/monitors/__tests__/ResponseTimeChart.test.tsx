@@ -123,14 +123,99 @@ describe("buildChartBuckets — generated timeline", () => {
   });
 
   it("does not generate buckets before the monitor was created", () => {
-    // Monitor created ~5 buckets ago (24h/900s): timeline must not reach
-    // before that boundary, but the possible buckets since then exist.
+    // Monitor created 60 s into the ago=5 bucket (24h/900s): the timeline
+    // starts at that containing bucket and never reaches earlier.
     const createdAt = new Date(bucketTime("24h", 5) + 60_000).toISOString();
     const ts = timeseriesWith("24h", [{ ago: 4, averageResponseTime: 120, failed: 0, checks: 2 }]);
     const buckets = buildChartBuckets(ts, "24h", createdAt);
-    expect(buckets.length).toBeLessThanOrEqual(5);
-    // First bucket is at or after the creation boundary.
-    expect(buckets[0].time).toBeGreaterThanOrEqual(bucketTime("24h", 5));
+    // ago=5 … ago=0 = 6 possible buckets, starting at the containing one.
+    expect(buckets.length).toBeLessThanOrEqual(6);
+    expect(buckets[0].time).toBe(bucketTime("24h", 5));
+    expect(buckets.every((b) => b.time >= bucketTime("24h", 5))).toBe(true);
+  });
+
+  it("includes the partial first bucket: monitor created mid-bucket", () => {
+    // Created 300 s into the ago=2 bucket (24h → 900 s buckets). Checks
+    // after that moment belong to the ago=2 bucket, so the timeline must
+    // START at the containing boundary, not the next one (the Math.ceil
+    // behavior this fix replaces).
+    const createdAt = new Date(bucketTime("24h", 2) + 300_000).toISOString();
+    const ts = timeseriesWith("24h", [{ ago: 2, averageResponseTime: 120, failed: 0, checks: 1 }]);
+    const buckets = buildChartBuckets(ts, "24h", createdAt);
+    expect(buckets[0].time).toBe(bucketTime("24h", 2));
+    // The boundary one bucket earlier is NOT generated.
+    expect(buckets[0].time - 900_000).toBe(bucketTime("24h", 3));
+    expect(buckets.every((b) => b.time >= bucketTime("24h", 2))).toBe(true);
+  });
+
+  it("keeps the exact boundary when the monitor was created on one", () => {
+    // Created exactly at the ago=2 boundary: first bucket IS that boundary.
+    const createdAt = new Date(bucketTime("24h", 2)).toISOString();
+    const ts = timeseriesWith("24h", [{ ago: 2, averageResponseTime: 120, failed: 0, checks: 1 }]);
+    const buckets = buildChartBuckets(ts, "24h", createdAt);
+    expect(buckets[0].time).toBe(bucketTime("24h", 2));
+    expect(buckets.every((b) => b.time >= bucketTime("24h", 2))).toBe(true);
+  });
+
+  it("keeps the containing bucket when created just before the next boundary", () => {
+    // Created 1 s before the ago=1 boundary: still inside the ago=2 bucket.
+    const createdAt = new Date(bucketTime("24h", 1) - 1_000).toISOString();
+    const ts = timeseriesWith("24h", []);
+    const buckets = buildChartBuckets(ts, "24h", createdAt);
+    expect(buckets[0].time).toBe(bucketTime("24h", 2));
+  });
+
+  it("merges real check data in the partial first bucket", () => {
+    // A check ran seconds after a mid-bucket creation — its bucket is the
+    // partial one and must carry the actual server point, not an empty row.
+    const createdAt = new Date(bucketTime("24h", 3) + 600_000).toISOString();
+    const ts = timeseriesWith("24h", [{ ago: 3, averageResponseTime: 210, failed: 1, checks: 4 }]);
+    const buckets = buildChartBuckets(ts, "24h", createdAt);
+    expect(buckets[0]).toMatchObject({
+      time: bucketTime("24h", 3),
+      responseTime: 210,
+      checks: 4,
+      failed: 1,
+      successful: 3,
+    });
+  });
+
+  it("buckets after a partial first bucket with no checks render empty", () => {
+    // Only the partial first bucket has data; later generated buckets with
+    // no server point are null/zero — never fabricated.
+    const createdAt = new Date(bucketTime("24h", 2) + 300_000).toISOString();
+    const ts = timeseriesWith("24h", [{ ago: 2, averageResponseTime: 120, failed: 0, checks: 2 }]);
+    const buckets = buildChartBuckets(ts, "24h", createdAt);
+    expect(buckets[0]).toMatchObject({ checks: 2, responseTime: 120 });
+    for (const b of buckets.slice(1)) {
+      expect(b).toMatchObject({ checks: 0, responseTime: null, failed: 0, successful: 0 });
+    }
+  });
+
+  it("starts at the containing boundary for every period (1h, 24h, 7d)", () => {
+    for (const period of ["1h", "24h", "7d"] as StatsPeriod[]) {
+      const bucketMs = BUCKET_SECONDS[period] * 1000;
+      // Created 40 % into the ago=2 bucket of each period.
+      const createdAt = new Date(bucketTime(period, 2) + 0.4 * bucketMs).toISOString();
+      const ts: MonitorTimeSeriesResponse = {
+        period,
+        bucketSeconds: BUCKET_SECONDS[period],
+        points: [
+          {
+            bucket: new Date(bucketTime(period, 2)).toISOString(),
+            averageResponseTime: 100,
+            failed: 0,
+            checks: 1,
+          },
+        ],
+      };
+      const buckets = buildChartBuckets(ts, period, createdAt);
+      expect(buckets[0].time).toBe(bucketTime(period, 2));
+      // The check in the partial bucket survived the merge.
+      expect(buckets[0]).toMatchObject({ checks: 1, responseTime: 100 });
+      // No bucket reaches before the containing boundary.
+      expect(buckets.every((b) => b.time >= bucketTime(period, 2))).toBe(true);
+    }
   });
 
   it("generates the full bucket count for each period when the monitor predates it", () => {

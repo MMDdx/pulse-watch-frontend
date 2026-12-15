@@ -104,12 +104,15 @@ export function buildChartBuckets(
   // Number of buckets the selected period spans.
   const bucketCount = PERIOD_SECONDS[period] / BUCKET_SECONDS[period];
   let start = lastBoundary - (bucketCount - 1) * bucketMs;
-  // Never generate buckets for a time before the monitor existed: the first
-  // bucket the monitor could have checks in is the boundary at or after its
-  // creation (a bucket overlapping creation may contain checks).
+  // Never generate buckets for a time before the monitor existed. The first
+  // bucket to keep is the one CONTAINING the creation timestamp: a monitor
+  // created at 12:00:30 with 60 s buckets can have checks in the 12:00:00
+  // bucket, so the boundary at-or-before creation (floor, not ceil) is the
+  // correct cutoff. floor never selects a bucket that fully precedes the
+  // creation timestamp, so no pre-creation bucket is ever generated.
   const createdAtMs = monitorCreatedAt ? new Date(monitorCreatedAt).getTime() : null;
   if (createdAtMs != null && !Number.isNaN(createdAtMs)) {
-    const firstAlive = Math.ceil(createdAtMs / bucketMs) * bucketMs;
+    const firstAlive = Math.floor(createdAtMs / bucketMs) * bucketMs;
     if (firstAlive > start) start = firstAlive;
   }
 
