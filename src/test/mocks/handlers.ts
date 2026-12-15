@@ -7,10 +7,29 @@ export const mockUserId = "11111111-ece4-412b-81f6-2724c9805569";
 export const mockToken =
   "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMTExMTExMS1lY2U0LTQxMmItODFmNi0yNzI0Yzk4MDU1NjkiLCJlbWFpbCI6Im93bmVyQHRlc3QuZGV2IiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjE5MDAwMDAwMDB9.sig";
 
-/** Returns a 401 response unless the request carries the mock bearer token. */
+/**
+ * Returns a 401 response unless the request carries a well-formed bearer
+ * token — a JWT whose payload decodes to a `sub` claim (the real backend's
+ * JwtAuthGuard validates the signature; this mock stands in for that check).
+ * Accepting any test-minted token with a sub claim (rather than one exact
+ * string) lets tests authenticate as different accounts (e.g. the Header
+ * email tests) while requests without any token still 401.
+ */
 function requireAuth(request: Request) {
   const auth = request.headers.get("authorization");
-  return auth === `Bearer ${mockToken}`
+  const token = auth?.startsWith("Bearer ") ? auth.slice("Bearer ".length) : null;
+  let sub: string | null = null;
+  if (token) {
+    try {
+      const payload = JSON.parse(
+        atob(token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/")),
+      ) as { sub?: string };
+      sub = payload.sub ?? null;
+    } catch {
+      sub = null;
+    }
+  }
+  return sub
     ? null
     : HttpResponse.json(
         { message: "Unauthorized", error: "Unauthorized", statusCode: 401 },
@@ -28,6 +47,7 @@ export const incidentId = "inc-1";
 // ---------------------------------------------------------------------------
 let incidentState = {
   status: "OPEN" as "OPEN" | "ACKNOWLEDGED" | "RESOLVED",
+  title: "Primary API outage" as string,
   startedAt: new Date().toISOString(),
   resolvedAt: null as string | null,
   acknowledgedAt: null as string | null,
@@ -38,6 +58,7 @@ let incidentState = {
 export function resetIncidentState() {
   incidentState = {
     status: "OPEN",
+    title: "Primary API outage",
     startedAt: new Date().toISOString(),
     resolvedAt: null,
     acknowledgedAt: null,
@@ -62,7 +83,7 @@ function incidentFixture() {
   return {
     id: incidentId,
     monitorId,
-    title: "Primary API outage",
+    title: incidentState.title,
     status: incidentState.status,
     startedAt: incidentState.startedAt,
     resolvedAt: incidentState.resolvedAt,
@@ -302,9 +323,12 @@ export const handlers = [
   }),
 
   // ----- monitors -----
-  http.get(`${API_BASE}/organizations/:organizationId/monitors`, ({ request }) => {
+  http.get(`${API_BASE}/organizations/:organizationId/monitors`, ({ request, params }) => {
     const denied = requireAuth(request);
     if (denied) return denied;
+    // empty-org: an organization with no monitors (manual incident creation
+    // has nothing to attach to).
+    if (params.organizationId === "empty-org") return HttpResponse.json([]);
     return HttpResponse.json([monitorFixture(monitorId, "ACTIVE")]);
   }),
 
@@ -424,6 +448,43 @@ export const handlers = [
   ),
 
   // ----- incidents -----
+  // Manual incident creation — mirrors the backend: POST /incident/:orgId
+  // with CreateIncidentDto { title, monitorId }, admin-only, monitor must
+  // belong to the organization. "member-org" stands in for a non-admin
+  // membership so permission failures can be exercised end-to-end.
+  http.post(`${API_BASE}/incident/:organizationId`, async ({ request, params }) => {
+    const denied = requireAuth(request);
+    if (denied) return denied;
+    if (params.organizationId === "member-org") {
+      return HttpResponse.json(
+        { message: "Organization administrator role required.", statusCode: 403 },
+        { status: 403 },
+      );
+    }
+    const body = (await request.json()) as { title?: string; monitorId?: string };
+    if (!body?.title || !body?.monitorId) {
+      return HttpResponse.json(
+        { message: "title and monitorId must be provided", statusCode: 400 },
+        { status: 400 },
+      );
+    }
+    if (body.monitorId !== monitorId) {
+      return HttpResponse.json({ message: "Monitor not found.", statusCode: 404 }, { status: 404 });
+    }
+    incidentState = {
+      ...incidentState,
+      // A manual creation starts a fresh OPEN incident with the requested title.
+      status: "OPEN",
+      title: body.title,
+      startedAt: new Date().toISOString(),
+      resolvedAt: null,
+      acknowledgedAt: null,
+      acknowledgedById: null,
+      acknowledgedBy: null,
+    };
+    return HttpResponse.json(incidentFixture(), { status: 201 });
+  }),
+
   http.get(`${API_BASE}/incident/:organizationId`, ({ request }) => {
     const denied = requireAuth(request);
     if (denied) return denied;

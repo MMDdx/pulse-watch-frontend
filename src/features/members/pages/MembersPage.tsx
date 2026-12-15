@@ -8,23 +8,13 @@ import { useOrganization } from "@/context/OrganizationContext";
 import { removeMember, listMembers } from "../api/members-api";
 import { InvitationsSection } from "@/features/organizations/components/InvitationsSection";
 import { queryKeys } from "@/lib/query-client";
-import { apiErrorMessage, getStoredToken } from "@/lib/api-client";
+import { apiErrorMessage } from "@/lib/api-client";
+import { decodeCurrentUserClaims } from "@/lib/current-user";
 import type { OrganizationMemberEntry } from "@/types/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader, RoleBadge, ErrorState, ConfirmDialog } from "@/components/shared";
-
-function decodeSubFromToken(): string | null {
-  const token = getStoredToken();
-  if (!token) return null;
-  try {
-    const payload = JSON.parse(atob(token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/")));
-    return (payload as { sub?: string }).sub ?? null;
-  } catch {
-    return null;
-  }
-}
 
 export default function MembersPage() {
   const { organizationId = "" } = useParams<{ organizationId: string }>();
@@ -32,7 +22,7 @@ export default function MembersPage() {
   const queryClient = useQueryClient();
   const [memberToRemove, setMemberToRemove] = useState<OrganizationMemberEntry | null>(null);
 
-  const myUserId = decodeSubFromToken();
+  const myUserId = decodeCurrentUserClaims()?.sub ?? null;
 
   // Real member list from GET /organization/:id/members.
   const membersQuery = useQuery({

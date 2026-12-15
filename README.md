@@ -42,12 +42,20 @@ Light and dark themes with a toggle in the header (and on the public home page).
 | `/app` | Organization selection (requires sign-in) |
 | `/app/:organizationId/dashboard` | Organization dashboard |
 | `/app/:organizationId/monitors[...]` | Monitor list, create, detail (timeseries chart, manual check, lifecycle) |
-| `/app/:organizationId/incidents[/:incidentId]` | Incident list and detail (acknowledgment) |
+| `/app/:organizationId/incidents[/:incidentId]` | Incident list and detail (acknowledgment, manual creation) |
 | `/app/:organizationId/members` | Member roster + email invitation management. Removal follows the backend guard: OWNER may remove anyone, ADMIN only regular MEMBERs (never other ADMINs or the OWNER); the remove button stays hidden while the role is resolving |
+
+## Account menu
+
+The top-right user menu shows the **authenticated user's email** (from the `{ sub, email }` claims the backend signs into the access token — no extra request, never the selected organization's inviter or another member's address). The email truncates visually on narrow screens; the full address stays available through the label's `title` tooltip. If no token is stored or its claims lack an email, the label falls back to "Account". Sign out remains the only menu action.
 
 ## Incident acknowledgment
 
-Any organization member can acknowledge an **OPEN** incident from its detail page (`POST /incident/:orgId/:incidentId/acknowledge`). The button disappears once the incident is `ACKNOWLEDGED` or `RESOLVED`; repeat acknowledgments are idempotent on the backend (the original acknowledging user and timestamp are kept), and `RESOLVED` incidents answer `409`. The detail page and list show who acknowledged an incident and when; the information is preserved after the worker auto-resolves the incident on recovery. There is deliberately no manual "resolve" action — resolution is owned by the backend monitoring worker. A `409` from the acknowledge endpoint refreshes the incident so the latest server state is shown.
+Any organization member can acknowledge an **OPEN** incident from its detail page (`POST /incident/:orgId/:incidentId/acknowledge`). The button disappears once the incident is `ACKNOWLEDGED` or `RESOLVED`; repeat acknowledgments are idempotent on the backend (the original acknowledging user and timestamp are kept), and `RESOLVED` incidents answer `409`. The detail page and list show who acknowledged an incident and when; the information is preserved after the worker auto-resolves the incident on recovery. A `409` from the acknowledge endpoint refreshes the incident so the latest server state is shown.
+
+## Manual incident creation
+
+Incidents normally open automatically after repeated monitor failures, but the backend also exposes `POST /incident/:orgId` (`CreateIncidentDto`: `title` + `monitorId`). Organization admins (the server-resolved role, not the local hint) see a **Create incident** action on the incidents page: a dialog with a title field and a monitor selector limited to the organization's own monitors (the backend rejects a monitor from another organization with 404). A successful creation opens the incident as `OPEN` with the current time as start, invalidates the incidents list and dashboard queries, and surfaces errors as toasts. Backend permissions remain the authority — the UI gate is for correctness, and the service layer rejects non-admin submissions (403).
 
 ## Email invitations
 
@@ -93,11 +101,12 @@ Authorization (server-enforced; the UI hides what the role does not allow): OWNE
 | `VITE_API_BASE_URL` | **Required.** Base URL of the NestJS API, no trailing slash. Remote: `https://pulsewatch-wviv.onrender.com`; local backend: `http://localhost:3000`. There is no hard-coded fallback — a build without it shows a configuration screen instead of calling a wrong host. |
 | `VITE_API_TIMEOUT_MS` | Optional request timeout (default 30000). Generous because Render's free tier takes ~50s to wake a sleeping API; without it, create actions could spin forever. |
 
-Deployment: `vercel.json` contains the SPA rewrite (direct navigation and refresh on nested React Router routes work on Vercel) plus these headers on every response (enforced, not report-only):
+Deployment: `vercel.json` contains the SPA rewrite (direct navigation and refresh on nested React Router routes work on Vercel) plus these headers on every response — the source pattern `/(.*)` covers `/`, `/login`, `/app`, `/accept-invitation` and every other route (enforced, not report-only):
 
 - `Referrer-Policy: no-referrer` — invitation links carry a token in the query string; the acceptance page strips it from the visible URL immediately after capture, and this header keeps the token out of the `Referer` header on any outbound navigation in between. Nothing in the app reads `Referer`, so stripping it has no functional impact.
 - `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY` — no MIME sniffing, no embedding.
 - `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), interest-cohort=()` — the app uses none of these capabilities.
+- `Strict-Transport-Security: max-age=31536000` — the deployment is HTTPS-only on Vercel. `includeSubDomains` is deliberately omitted: this header would then force HTTPS on every subdomain of the deployed hostname, and this project does not control subdomains that may be added to a custom domain later.
 - `Content-Security-Policy`: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' https://pulsewatch-wviv.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests`.
 
 CSP details, verified against the production bundle in a headless browser (the app rendered with zero violations under this exact policy; the one `frame-ancestors` console warning seen there was an artifact of meta-tag delivery and does not apply to the header Vercel sends):
@@ -119,10 +128,10 @@ Feature-based structure under `src/`:
 
 - `app/` — `App.tsx`, `router.tsx`, `providers.tsx`
 - `components/` — `ui/` (design system primitives), `layout/` (shell, sidebar, header, mobile nav, org switcher), `shared/` (badges, stat cards, states, pagination, confirm dialog)
-- `features/` — `auth`, `organizations` (incl. `invitations-api`, `InvitationsSection`, `AcceptInvitationPage`), `dashboard`, `monitors`, `incidents` (acknowledgment), `members`
+- `features/` — `auth`, `organizations` (incl. `invitations-api`, `InvitationsSection`, `AcceptInvitationPage`), `dashboard`, `monitors`, `incidents` (acknowledgment, manual creation), `members`
 - `context/` — `AuthContext` (token lifecycle) and `OrganizationContext` (org scoping + server-resolved role)
 - `hooks/` — shared mutation-error helper
-- `lib/` — `api-client.ts` (Axios + interceptors), `query-client.ts` (query keys), `utils.ts`
+- `lib/` — `api-client.ts` (Axios + interceptors), `query-client.ts` (query keys), `current-user.ts` (JWT claims: session user id + email), `utils.ts`
 - `types/` — API response types mirrored from the Prisma schema
 - `test/` — Vitest setup, MSW handlers, test utilities
 

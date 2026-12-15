@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/context/AuthContext";
+import { decodeCurrentUserClaims } from "@/lib/current-user";
 import { ThemeToggle } from "./ThemeToggle";
 import { OrganizationSwitcher } from "./OrganizationSwitcher";
 
@@ -20,6 +21,10 @@ interface HeaderProps {
 export function Header({ title }: HeaderProps) {
   const { logout } = useAuth();
   const navigate = useNavigate();
+  // The authenticated identity comes from the session's own JWT claims
+  // ({ sub, email } — signed by the backend), not from the selected
+  // organization's members or any inviter. No extra request.
+  const claims = decodeCurrentUserClaims();
 
   return (
     <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-border bg-background/85 px-4 py-3 backdrop-blur-md sm:px-6">
@@ -33,7 +38,11 @@ export function Header({ title }: HeaderProps) {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuLabel>Account</DropdownMenuLabel>
+          <DropdownMenuLabel className="max-w-[16rem]">
+            <span className="block truncate" title={claims?.email ?? undefined}>
+              {claims?.email ?? "Account"}
+            </span>
+          </DropdownMenuLabel>
           <DropdownMenuSeparator />
           <DropdownMenuItem
             onClick={() => {

@@ -2,9 +2,12 @@ import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { formatDistanceToNowStrict } from "date-fns";
-import { AlertTriangle, Search } from "lucide-react";
+import { AlertTriangle, Plus, Search } from "lucide-react";
 import { getIncidents } from "../api/incidents-api";
 import { queryKeys } from "@/lib/query-client";
+import { useOrganization } from "@/context/OrganizationContext";
+import { Button } from "@/components/ui/button";
+import { CreateIncidentDialog } from "../components/CreateIncidentDialog";
 import {
   Select,
   SelectContent,
@@ -29,6 +32,12 @@ export default function IncidentsPage() {
   const { organizationId = "" } = useParams<{ organizationId: string }>();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
   const [search, setSearch] = useState("");
+  const [createOpen, setCreateOpen] = useState(false);
+  // Manual creation is admin-only on the backend (assertOrganizationAdmin).
+  // isAdmin stays false until the server-resolved role confirms it, so the
+  // action never renders on a stale local hint — and the backend still
+  // authorizes the submission itself.
+  const { isAdmin, roleResolved } = useOrganization();
 
   const { data: incidents, isLoading, error, refetch } = useQuery({
     queryKey: queryKeys.incidents(organizationId),
@@ -68,6 +77,19 @@ export default function IncidentsPage() {
       <PageHeader
         title="Incidents"
         description="Opened automatically after repeated failures and resolved on recovery."
+        actions={
+          roleResolved && isAdmin ? (
+            <Button onClick={() => setCreateOpen(true)}>
+              <Plus className="h-4 w-4" /> Create incident
+            </Button>
+          ) : undefined
+        }
+      />
+
+      <CreateIncidentDialog
+        organizationId={organizationId}
+        open={createOpen}
+        onOpenChange={setCreateOpen}
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
