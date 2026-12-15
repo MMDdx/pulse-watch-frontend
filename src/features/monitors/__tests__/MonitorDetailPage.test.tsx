@@ -1,5 +1,5 @@
 import userEvent from "@testing-library/user-event";
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { server } from "@/test/mocks/server";
 import { API_BASE } from "@/test/mocks/handlers";
@@ -38,8 +38,11 @@ describe("MonitorDetailPage", () => {
   it("renders check history rows", async () => {
     setup();
     await screen.findByText("Primary API");
-    expect(await screen.findByText("SUCCESS")).toBeInTheDocument();
-    expect(screen.getByText("200")).toBeInTheDocument();
+    // jsdom applies no Tailwind media queries, so both the desktop table and
+    // the mobile card list render; scope to the table for the row check.
+    const table = screen.getByRole("table");
+    expect(within(table).getByText("SUCCESS")).toBeInTheDocument();
+    expect(within(table).getByText("200")).toBeInTheDocument();
   });
 
   it("pause action calls the pause endpoint and shows success toast", async () => {

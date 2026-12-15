@@ -3,10 +3,13 @@ import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
 import { toast } from "sonner";
 import { Building2, Plus, Activity, ArrowRight } from "lucide-react";
 import { getOrganizations, createOrganization } from "../api/organizations-api";
+import {
+  createOrganizationSchema,
+  type CreateOrganizationFormData,
+} from "../schemas/organization-schemas";
 import { queryKeys } from "@/lib/query-client";
 import { apiErrorMessage } from "@/lib/api-client";
 import type { Organization } from "@/types/api";
@@ -17,15 +20,6 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { LoadingState, ErrorState, EmptyState, PageHeader } from "@/components/shared";
 
-const createOrgSchema = z.object({
-  name: z
-    .string()
-    .min(1, "Organization name is required")
-    .min(3, "Name must be at least 3 characters")
-    .max(20, "Name must be at most 20 characters"),
-});
-type CreateOrgFormData = z.infer<typeof createOrgSchema>;
-
 export default function OrganizationSelectPage() {
   const { data: organizations, isLoading, error, refetch } = useQuery<Organization[]>({
     queryKey: queryKeys.organizations,
@@ -35,7 +29,9 @@ export default function OrganizationSelectPage() {
   const navigate = useNavigate();
   const { selectOrganization } = useOrganization();
 
-  // Single organization? Jump straight into its dashboard.
+  // Single organization? Jump straight into its dashboard. Creation stays
+  // reachable: the header switcher carries the Create organization action
+  // on every /app page, including this redirected dashboard.
   useEffect(() => {
     if (organizations && organizations.length === 1) {
       const only = organizations[0];
@@ -51,8 +47,8 @@ export default function OrganizationSelectPage() {
     handleSubmit,
     reset,
     formState: { errors },
-  } = useForm<CreateOrgFormData>({
-    resolver: zodResolver(createOrgSchema),
+  } = useForm<CreateOrganizationFormData>({
+    resolver: zodResolver(createOrganizationSchema),
     defaultValues: { name: "" },
   });
 

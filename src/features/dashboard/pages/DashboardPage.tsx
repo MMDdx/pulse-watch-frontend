@@ -79,7 +79,7 @@ export default function DashboardPage() {
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
+        <Card className="min-w-0">
           <CardHeader className="flex-row items-center justify-between space-y-0">
             <CardTitle className="text-sm font-semibold">Recent monitors</CardTitle>
             <Link to={`/app/${organizationId}/monitors`} className="text-xs font-medium text-primary hover:underline">

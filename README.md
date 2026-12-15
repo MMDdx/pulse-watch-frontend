@@ -39,7 +39,7 @@ Light and dark themes with a toggle in the header (and on the public home page).
 | `/` | Public landing page |
 | `/login`, `/register` | Authentication (redirects away when already signed in) |
 | `/accept-invitation` | Public invitation acceptance — captures the token from `?token=…` into `sessionStorage`, then guides the visitor through login/registration before accepting |
-| `/app` | Organization selection (requires sign-in) |
+| `/app` | Organization selection (requires sign-in). Exactly one organization auto-redirects to its dashboard; creation remains available via the header switcher everywhere |
 | `/app/:organizationId/dashboard` | Organization dashboard |
 | `/app/:organizationId/monitors[...]` | Monitor list, create, detail (timeseries chart, manual check, lifecycle) |
 | `/app/:organizationId/incidents[/:incidentId]` | Incident list and detail (acknowledgment, manual creation) |
@@ -48,6 +48,16 @@ Light and dark themes with a toggle in the header (and on the public home page).
 ## Account menu
 
 The top-right user menu shows the **authenticated user's email** (from the `{ sub, email }` claims the backend signs into the access token — no extra request, never the selected organization's inviter or another member's address). The email truncates visually on narrow screens; the full address stays available through the label's `title` tooltip. If no token is stored or its claims lack an email, the label falls back to "Account". Sign out remains the only menu action.
+
+## Organization switcher and creation
+
+The header's organization switcher lists **Your organizations** (the selected one highlighted with a check) and, below a separator, a **+ Create organization** action. Clicking an organization switches to its dashboard. The create action opens a shared dialog (3–20-character Zod validation, same rules as the selection page's inline form, same `createOrganization()` API function); on success the organizations list is updated and invalidated, the new organization is selected, and the app navigates to `/app/:organizationId/dashboard`.
+
+A user with exactly one organization still auto-redirects from `/app` into that organization's dashboard — creation stays reachable at all times through the switcher's create action (and the selection page keeps its inline form for zero/multiple-organization users). Both entry points share one dialog/schema/API path; there is no second implementation.
+
+## Mobile layout
+
+The app is verified against seven viewport sizes (320, 360, 375, 390, 430, 768, 1280 px) across twelve routes (landing, auth, organization selection, dashboard, monitor list/create/detail, incident list/detail, members, invitation acceptance) with a headless-Chromium sweep measuring `document.scrollWidth` — no horizontal overflow anywhere. The mobile-specific pieces: the bottom navigation reserves `env(safe-area-inset-bottom)` (home-indicator safe) with ≥44px touch targets; the header's title/switcher/theme/user cluster fits 320px (the switcher narrows and truncates org names below `sm`); dialogs cap at `calc(100dvh - 2rem)` with internal vertical scrolling so long forms stay usable with the keyboard open; and the monitor check history renders as compact cards below `sm` instead of the five-column table.
 
 ## Incident acknowledgment
 
@@ -127,8 +137,8 @@ The known architectural limitation, accepted for this project: the JWT is stored
 Feature-based structure under `src/`:
 
 - `app/` — `App.tsx`, `router.tsx`, `providers.tsx`
-- `components/` — `ui/` (design system primitives), `layout/` (shell, sidebar, header, mobile nav, org switcher), `shared/` (badges, stat cards, states, pagination, confirm dialog)
-- `features/` — `auth`, `organizations` (incl. `invitations-api`, `InvitationsSection`, `AcceptInvitationPage`), `dashboard`, `monitors`, `incidents` (acknowledgment, manual creation), `members`
+- `components/` — `ui/` (design system primitives), `layout/` (shell, sidebar, header, mobile nav, org switcher with create action), `shared/` (badges, stat cards, states, pagination, confirm dialog)
+- `features/` — `auth`, `organizations` (incl. `invitations-api`, `InvitationsSection`, `AcceptInvitationPage`, `CreateOrganizationDialog`), `dashboard`, `monitors`, `incidents` (acknowledgment, manual creation), `members`
 - `context/` — `AuthContext` (token lifecycle) and `OrganizationContext` (org scoping + server-resolved role)
 - `hooks/` — shared mutation-error helper
 - `lib/` — `api-client.ts` (Axios + interceptors), `query-client.ts` (query keys), `current-user.ts` (JWT claims: session user id + email), `utils.ts`

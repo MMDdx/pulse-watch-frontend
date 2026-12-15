@@ -31,7 +31,10 @@ export function AppLayout() {
       </aside>
       <div className="flex min-w-0 flex-1 flex-col md:ml-60">
         <Header title={title} />
-        <main className="flex-1 px-4 py-6 pb-20 sm:px-6 md:pb-6">
+        {/* pb-24 keeps content clear of the bottom navigation, including its
+            env(safe-area-inset-bottom) extension on notched phones (pb-20
+            could clip the last row when the inset is large). */}
+        <main className="flex-1 px-4 py-6 pb-24 sm:px-6 md:pb-6">
           <div className="mx-auto w-full max-w-6xl">
             <Outlet />
           </div>

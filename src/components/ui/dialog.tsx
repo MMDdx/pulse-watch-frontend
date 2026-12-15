@@ -29,7 +29,13 @@ const DialogContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed left-1/2 top-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-surface p-6 shadow-[var(--shadow-panel)] focus:outline-none",
+        // Mobile: horizontal margins, a viewport-bounded max height
+        // (calc(100dvh - 2rem)) and internal vertical scrolling keep long
+        // forms usable with the on-screen keyboard open; footer actions stay
+        // reachable at the end of the scrollable body. Desktop is unchanged
+        // for dialogs that fit (the same classes are no-ops there).
+        "fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl border border-border bg-surface p-5 shadow-[var(--shadow-panel)] focus:outline-none sm:p-6",
+        "max-h-[calc(100dvh-2rem)]",
         className,
       )}
       {...props}
@@ -45,13 +51,17 @@ const DialogContent = React.forwardRef<
 DialogContent.displayName = "DialogContent";
 
 function DialogHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("mb-4 flex flex-col gap-1.5", className)} {...props} />;
+  // The grid gap on DialogContent already spaces this; mb kept for the rare
+  // standalone use.
+  return <div className={cn("flex flex-col gap-1.5", className)} {...props} />;
 }
 
 function DialogFooter({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+  // mt-0: the grid gap already separates the footer from the body; it stays
+  // at the end of the scrollable content so it remains reachable on mobile.
   return (
     <div
-      className={cn("mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end", className)}
+      className={cn("flex flex-col-reverse gap-2 sm:flex-row sm:justify-end", className)}
       {...props}
     />
   );

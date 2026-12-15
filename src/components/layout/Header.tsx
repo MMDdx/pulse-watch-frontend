@@ -27,7 +27,11 @@ export function Header({ title }: HeaderProps) {
   const claims = decodeCurrentUserClaims();
 
   return (
-    <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-border bg-background/85 px-4 py-3 backdrop-blur-md sm:px-6">
+    // gap-2 below sm keeps a 320px viewport workable: title truncates into
+    // the space left by the narrower switcher (w-[110px]), and the theme and
+    // user buttons keep comfortable spacing. The dropdown label truncates
+    // with a title tooltip, so long emails never overflow the menu.
+    <header className="sticky top-0 z-30 flex items-center gap-2 border-b border-border bg-background/85 px-4 py-3 backdrop-blur-md sm:gap-3 sm:px-6">
       <h1 className="min-w-0 flex-1 truncate text-base font-semibold sm:text-lg">{title}</h1>
       <OrganizationSwitcher />
       <ThemeToggle />

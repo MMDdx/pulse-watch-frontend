@@ -36,27 +36,27 @@ export default function HomePage() {
 
   return (
     <div className="flex min-h-screen flex-col">
-      <header className="flex items-center justify-between border-b border-border px-6 py-4">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-4 sm:px-6">
         <div className="flex items-center gap-2.5">
-          <span className="grid h-8 w-8 place-items-center rounded-lg bg-primary/15 text-primary">
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-primary/15 text-primary">
             <Activity className="h-4.5 w-4.5" />
           </span>
           <span className="text-[15px] font-bold tracking-tight">Pulsewatch</span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <ThemeToggle />
           {isAuthenticated ? (
-            <Link to="/app">
+            <Link to="/app" className="min-w-0">
               <Button size="sm">Open dashboard</Button>
             </Link>
           ) : (
             <>
-              <Link to="/login">
+              <Link to="/login" className="min-w-0">
                 <Button variant="ghost" size="sm">
                   Sign in
                 </Button>
               </Link>
-              <Link to="/register">
+              <Link to="/register" className="min-w-0">
                 <Button size="sm">Get started</Button>
               </Link>
             </>
